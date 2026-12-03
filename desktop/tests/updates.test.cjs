@@ -63,13 +63,14 @@ function fixture(t, overrides = {}) {
           const token = fs.readFileSync(path.join(work, 'token'), 'utf8');
           fs.writeFileSync(path.join(work, 'ready'), state.behavior === 'bad-ready' ? 'wrong token' : token);
           if (state.behavior === 'complete') {
-            const watcher = fs.watch(work, (_event, name) => {
-              if (name !== 'accepted') return;
-              watcher.close();
+            const accepted = path.join(work, 'accepted');
+            const poll = setInterval(() => {
+              if (!fs.existsSync(accepted) || fs.readFileSync(accepted, 'utf8') !== token) return;
+              clearInterval(poll);
               fs.writeFileSync(path.join(work, 'installed'), token);
               child.emit('exit', 0, null);
-            });
-            t.after(() => watcher.close());
+            }, 20);
+            t.after(() => clearInterval(poll));
           }
         }, 5);
         return child;
@@ -431,7 +432,7 @@ case $tool in
 esac
 `;
 
-function helperFixture(t, { mac = false, fresh = false, env = {} } = {}) {
+function helperFixture(t, { mac = false, fresh = false, env = {}, expireParentWait = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'onlydm-helper-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const work = path.join(root, 'OnlyDM-update-test');
@@ -453,8 +454,9 @@ function helperFixture(t, { mac = false, fresh = false, env = {} } = {}) {
     .replaceAll('[[ -w $parent ]]', '[[ ${MOCK_PROTECTED:-0} != 1 ]]')
     .replaceAll('[[ ! -w $parent ]]', '[[ ${MOCK_PROTECTED:-0} == 1 ]]')
     .replaceAll('(( EUID == 0 ))', '[[ ${MOCK_ROOT_USER:-0} == 1 ]]')
-    .replace('WAIT_SECONDS=30', 'WAIT_SECONDS=1')
     .replace('WAIT_SECONDS=150', 'WAIT_SECONDS=2');
+  // Bash SECONDS is coarse. Expire the deadline explicitly in the timeout case.
+  if (expireParentWait) script = script.replace('WAIT_SECONDS=30', 'WAIT_SECONDS=0');
   fs.writeFileSync(path.join(work, 'update-helper.sh'), script, { mode: 0o700 });
   fs.mkdirSync(path.join(root, 'Applications'));
   const target = mac ? root + '/Applications/OnlyDM.app/Contents/MacOS/OnlyDM' : root + '/opt/onlydm/onlydm';
@@ -586,7 +588,7 @@ shellTest('GUI Linux updates require a native error notifier before publishing r
 
 shellTest('parent mode requires PID start stamp, acceptance and graceful exit; never kills the origin', async (t) => {
   for (const mode of ['accepted', 'wrong-stamp', 'unaccepted', 'cancelled', 'timeout']) {
-    const f = helperFixture(t);
+    const f = helperFixture(t, { expireParentWait: mode === 'timeout' });
     const origin = spawn('/bin/sleep', ['30']);
     const originExit = new Promise((resolve) => origin.once('exit', resolve));
     t.after(() => { if (origin.exitCode === null && origin.signalCode === null) origin.kill('SIGTERM'); });
@@ -606,6 +608,7 @@ shellTest('parent mode requires PID start stamp, acceptance and graceful exit; n
     }
     const result = await completed;
     assert.equal(result.code === 0, mode === 'accepted', result.log);
+    if (mode === 'timeout') assert.match(result.log, /originating app did not exit within 30 seconds/);
     if (mode !== 'accepted') assert.doesNotMatch(f.calls(), /pkexec/);
     else {
       assert.match(f.calls(), /^pkexec <.*\/bin\/apt-get> <install> <--yes> <--no-remove> <--no-install-recommends>/m);
