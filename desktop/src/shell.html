@@ -74,6 +74,16 @@
     <main>
       <p id="status" role="status" aria-live="polite">OnlyDM을 여는 중입니다.</p>
     </main>
+    <main id="lock-panel" hidden>
+      <form id="unlock-form" class="pin-form" method="post" aria-labelledby="lock-heading" novalidate>
+        <h1 id="lock-heading">OnlyDM이 잠겨 있습니다</h1>
+        <label id="unlock-pin-label" for="unlock-pin">6자리 PIN</label>
+        <input id="unlock-pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password"
+          pattern="[0-9]{6}" required aria-invalid="false">
+        <p id="unlock-status" class="pin-status" role="status"></p>
+        <button id="unlock-submit" type="submit">잠금 해제</button>
+      </form>
+    </main>
     <dialog id="new-chat-dialog" aria-labelledby="new-chat-heading">
       <form id="new-chat-form">
         <div class="settings-header">
@@ -110,13 +120,42 @@
           <option value="en" lang="en">English</option>
         </select>
       </div>
+      <section id="lock-settings" aria-labelledby="lock-settings-heading">
+        <div class="pin-settings-row">
+          <div>
+            <h3 id="lock-settings-heading">앱 잠금</h3>
+            <p id="lock-settings-help"></p>
+          </div>
+          <button type="button" id="pin-settings-toggle" aria-expanded="false" aria-controls="pin-settings-form">PIN 설정</button>
+        </div>
+        <form id="pin-settings-form" class="pin-form" method="post" aria-labelledby="lock-settings-heading" novalidate hidden>
+          <fieldset id="pin-length-choice">
+            <legend id="pin-length-label">PIN 길이</legend>
+            <label><input id="pin-length-six" type="radio" name="pinLength" value="6" checked> <span id="pin-length-six-label">6자리</span></label>
+            <label><input id="pin-length-four" type="radio" name="pinLength" value="4"> <span id="pin-length-four-label">4자리</span></label>
+          </fieldset>
+          <label id="settings-pin-label" for="settings-pin">6자리 PIN</label>
+          <input id="settings-pin" name="pin" type="password" inputmode="numeric" autocomplete="new-password"
+            pattern="[0-9]{6}" required aria-invalid="false">
+          <div id="pin-confirm-field">
+            <label id="confirm-pin-label" for="confirm-pin">PIN 확인</label>
+            <input id="confirm-pin" name="confirmation" type="password" inputmode="numeric" autocomplete="new-password"
+              pattern="[0-9]{6}" required aria-invalid="false">
+          </div>
+          <p id="pin-settings-status" class="pin-status" role="status"></p>
+          <button id="pin-settings-submit" type="submit">PIN 설정</button>
+        </form>
+      </section>
       <label class="settings-row">
         <strong id="notifications-enabled-label">알림</strong>
         <input id="notifications-enabled" class="switch" type="checkbox" role="switch" checked>
       </label>
       <label class="settings-row">
-        <strong id="notification-preview-enabled-label">알림 미리보기</strong>
-        <input id="notification-preview-enabled" class="switch" type="checkbox" role="switch" checked>
+        <span>
+          <strong id="notification-preview-enabled-label">메시지 내용 표시</strong>
+          <span id="notification-preview-help">끄면 보낸 사람이나 대화방 이름과 새 메시지 안내가 표시됩니다.</span>
+        </span>
+        <input id="notification-preview-enabled" class="switch" type="checkbox" role="switch" aria-describedby="notification-preview-help" checked>
       </label>
       <label class="settings-row">
         <strong id="start-in-tray-label">트레이에서 시작</strong>

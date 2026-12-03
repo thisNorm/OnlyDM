@@ -246,7 +246,7 @@
                             <CheckBox x:Name="NotificationPreviewCheckBox" DockPanel.Dock="Right" AutomationProperties.LabeledBy="{Binding ElementName=PreviewLabel}" />
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock x:Name="PreviewLabel" Text="알림에 메시지 내용 표시" FontWeight="SemiBold" />
-                                <TextBlock Text="끄면 보낸 사람만 표시하고 내용은 숨깁니다." Style="{StaticResource SettingsDescription}" />
+                                <TextBlock Text="끄면 보낸 사람이나 대화방 이름과 새 메시지 안내가 표시됩니다." Style="{StaticResource SettingsDescription}" />
                             </StackPanel>
                         </DockPanel>
                     </StackPanel>
@@ -447,10 +447,22 @@
                             <CheckBox x:Name="StartInTrayCheckBox" DockPanel.Dock="Right" AutomationProperties.LabeledBy="{Binding ElementName=StartInTrayLabel}" />
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock x:Name="StartInTrayLabel" Text="트레이로 시작" FontWeight="SemiBold" />
-                                <TextBlock Text="실행할 때 창을 열지 않고 트레이에만 둡니다." Style="{StaticResource SettingsDescription}" />
+                                <TextBlock Text="잠금 모드가 꺼져 있을 때 앱을 트레이로 시작합니다." Style="{StaticResource SettingsDescription}" />
                             </StackPanel>
                         </DockPanel>
                     </StackPanel>
+                </Border>
+
+                <TextBlock x:Name="AppLockSection" Style="{StaticResource SettingsSection}" />
+                <Border Style="{StaticResource SettingsGroup}">
+                    <DockPanel Style="{StaticResource SettingsRow}">
+                        <Button x:Name="AppPinButton" DockPanel.Dock="Right" MinHeight="32" Padding="12,0"
+                                Margin="14,0,0,0" VerticalAlignment="Center" Cursor="Hand" Click="AppPinButton_Click" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="AppLockLabel" FontWeight="SemiBold" />
+                            <TextBlock x:Name="AppLockDescription" Style="{StaticResource SettingsDescription}" />
+                        </StackPanel>
+                    </DockPanel>
                 </Border>
 
                 <TextBlock Text="계정" Style="{StaticResource SettingsSection}" />

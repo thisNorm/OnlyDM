@@ -1,4 +1,4 @@
-﻿<Window x:Class="OnlyDM.MainWindow"
+<Window x:Class="OnlyDM.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
@@ -241,5 +241,27 @@
                 </Border>
             </Grid>
         </Grid>
+
+        <Border x:Name="LockPane" Grid.Row="1" Visibility="Collapsed"
+                Background="{DynamicResource LockSurfaceBrush}" IsKeyboardFocusWithinChanged="LockPane_FocusChanged">
+            <StackPanel Width="260" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="24"
+                           Foreground="{DynamicResource ShellAccentBrush}" Margin="0,0,0,14" />
+                <TextBlock x:Name="LockHeading" FontSize="22" FontWeight="SemiBold"
+                           Foreground="{DynamicResource ShellTextBrush}" TextWrapping="Wrap" />
+                <TextBlock x:Name="LockPinLabel" FontSize="13" Margin="0,7,0,10"
+                           Foreground="{DynamicResource LockMutedBrush}" TextWrapping="Wrap" />
+                <PasswordBox x:Name="LockPinInput" Height="38" FontSize="16" Padding="9,5"
+                             InputMethod.IsInputMethodEnabled="False" VerticalContentAlignment="Center"
+                             Foreground="{DynamicResource ShellTextBrush}" CaretBrush="{DynamicResource ShellTextBrush}"
+                             Background="{DynamicResource LockFieldBrush}" BorderBrush="{DynamicResource ShellHoverBrush}"
+                             AutomationProperties.LabeledBy="{Binding ElementName=LockPinLabel}" />
+                <TextBlock x:Name="LockStatus" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                           Foreground="{DynamicResource LockMutedBrush}" AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="UnlockButton" Height="36" Margin="0,12,0,0" Cursor="Hand" IsDefault="True"
+                        Background="{DynamicResource ShellAccentBrush}" Foreground="{DynamicResource LockAccentTextBrush}"
+                        BorderThickness="0" Click="UnlockButton_Click" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

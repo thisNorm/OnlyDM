@@ -52,7 +52,10 @@ function fixture() {
         ...(selector.split(',').includes(child.tagName.toLowerCase()) ? [child] : []), ...child.querySelectorAll(selector),
       ]);
     }
-    closest() { return ['INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName) || this.contentEditable === 'plaintext-only' ? this : null; }
+    closest(selector) {
+      if (selector === '.pin-form') return this.pinForm || null;
+      return ['INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName) || this.contentEditable === 'plaintext-only' ? this : null;
+    }
     showModal() { assert.equal(this.open, false); this.open = true; this.openCalls = (this.openCalls || 0) + 1; }
     close() { assert.equal(this.open, true); this.open = false; this.closeCalls = (this.closeCalls || 0) + 1; }
   }
@@ -68,6 +71,14 @@ function fixture() {
     return elements.get(selector.slice(1));
   };
   document.createElement = tag => new Element(tag);
+  for (const [formId, ids] of [['unlock-form', ['unlock-pin', null, 'unlock-submit', 'unlock-status']],
+    ['pin-settings-form', ['settings-pin', 'confirm-pin', 'pin-settings-submit', 'pin-settings-status']]]) {
+    const form = elements.get(formId);
+    const [pin, confirmation, button, status] = ids.map(id => elements.get(id));
+    form.elements = { pin, confirmation };
+    form.querySelector = selector => selector === 'button[type="submit"]' ? button : status;
+    for (const control of [pin, confirmation, button].filter(Boolean)) control.pinForm = form;
+  }
   document.querySelectorAll = selector => {
     if (selector.startsWith('#')) {
       const [id, descendants] = selector.split(' ');

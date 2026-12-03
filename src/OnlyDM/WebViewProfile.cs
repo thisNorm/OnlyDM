@@ -19,7 +19,9 @@ public static class WebViewProfile
     }
 
     internal static Task<CoreWebView2Environment> CreateEnvironmentAsync(Guid accountId) =>
-        CreateCoreAsync(AccountStore.Current.DirectoryFor(accountId));
+        accountId == AccountStore.Current.SelectedId
+            ? CreateEnvironmentAsync()
+            : CreateCoreAsync(AccountStore.Current.DirectoryFor(accountId));
 
     private static async Task<CoreWebView2Environment> CreateCoreAsync(string dataDirectory)
     {

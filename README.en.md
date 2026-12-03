@@ -73,11 +73,15 @@ Choose a preset, **drag the spectrum** below it, or enter a **six-digit HEX code
 
 **Work mode** — Replace names and message previews in new DM notifications with generic notices. It doesn't change conversations or anything sent to another person. You can also switch it from the tray or menu bar.
 
+**App lock** — Set a four- or six-digit PIN in Settings. Lock from the tray or menu bar, or press `Ctrl+L` (`⌘L` on macOS). Once a PIN is set, OnlyDM asks for it every time it starts, including when launched automatically at login.
+
+**Notification previews** — Turn off **Show message text** in Settings to keep the sender or chat name visible and hide the message text. While the app is locked, notifications hide both the name and the message.
+
 **Korean and English** — Choose `Auto`, `한국어` or `English` in Settings. `Auto` follows your operating system's language. This setting is available on Ubuntu and macOS starting with OnlyDM 1.2.1.
 
 ## Platform features
 
-All three platforms provide conversations, search, messaging, account switching, notifications, Work mode, color customization and updates, plus **friends, new one-to-one/group chats, local names, independent chat windows, voice/video calls and a tray menu**.
+All three platforms provide conversations, search, messaging, account switching, notifications, app lock, Work mode, color customization and updates, plus **friends, new one-to-one/group chats, local names, independent chat windows, voice/video calls and a tray menu**.
 
 Friends come from your following list. A name edited in a profile or one-to-one chat also appears in friends, conversations, member lists and notifications. **Names stay on this device.** Group names apply only to that room. They do not change Instagram or anyone else's profile.
 

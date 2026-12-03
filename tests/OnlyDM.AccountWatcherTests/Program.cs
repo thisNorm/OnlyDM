@@ -50,7 +50,15 @@ internal static class Program
 
                 var delivered = new TaskCompletionSource<bool>();
                 var alerts = 0;
-                const string script = """window.chrome.webview.postMessage({type:"thread-notification",title:"Fixture sender",preview:"fixture message",caption:{ko:"사진을 보냈습니다.",en:"Sent a photo."}});""";
+                const string script = """
+                    requestAnimationFrame(() => {
+                        window.chrome.webview.postMessage({ type: "notification-inbox-seeded" });
+                        window.chrome.webview.postMessage({
+                            type: "thread-notification", title: "Fixture sender", preview: "fixture message",
+                            caption: { ko: "사진을 보냈습니다.", en: "Sent a photo." }
+                        });
+                    });
+                    """;
                 watcher = new AccountInboxWatcher(script, (title, payload) =>
                 {
                     Require(title == "Fixture sender" && payload.GetProperty("preview").GetString() == "fixture message"
@@ -73,9 +81,12 @@ internal static class Program
                     Console.Error.WriteLine($"Stopped={ControllerField.GetValue(watcher) is null}; source={core.Source}");
                     throw;
                 }
-                Check("the sized notification controller stays hidden at quarter zoom",
-                    !controller.IsVisible && controller.Bounds.Width == 390 && controller.Bounds.Height == 720 && controller.ZoomFactor == 0.25);
-                Check("official inbox notification reaches the native callback", alerts >= 1);
+                Check("the message-only controller uses a sized inbox viewport at quarter zoom",
+                    controller.ParentWindow == new IntPtr(-3)
+                    && controller.Bounds.Width == 390 && controller.Bounds.Height == 720 && controller.ZoomFactor == 0.25);
+                Check("the inbox receives animation frames and delivers notifications without a visible app window",
+                    await core.ExecuteScriptAsync("document.visibilityState") == "\"visible\"" && alerts >= 1);
+                Check("notification ownership waits for the inbox baseline", watcher.HasInboxBaseline);
 
                 var before = alerts;
                 await core.ExecuteScriptAsync("""window.chrome.webview.postMessage({type:"thread-notification",title:5}); window.chrome.webview.postMessage({type:"open-thread",title:"ignored"});""");
@@ -91,7 +102,7 @@ window.chrome.webview.postMessage({type:"thread-notification",title:"Fixture sen
                 Check($"leaving the inbox stops the watcher and suppresses stale messages (before={before}, after={alerts})", alerts == before);
 
                 Check("authentication stops are not eligible for automatic retry",
-                    !watcher.CanRetry && watcher.StopReason == "authentication");
+                    !watcher.HasInboxBaseline && !watcher.CanRetry && watcher.StopReason == "authentication");
                 watcher.Dispose();
                 Check("repeated shutdown is safe", ControllerField.GetValue(watcher) is null);
 

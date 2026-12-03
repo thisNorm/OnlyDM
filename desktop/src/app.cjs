@@ -17,8 +17,10 @@ const { createCallHost, allowCallMedia } = require('./calls.cjs');
 const { createTray } = require('./tray.cjs');
 const { createAutostart } = require('./autostart.cjs');
 const { createChatWindow } = require('./chat-window.cjs');
+const { openAppLock } = require('./app-lock.cjs');
 
 const PARTITION = 'persist:onlydm-instagram';
+const SUBMIT_PIN = 'onlydm:submit-pin';
 const INBOX_ZOOM = 0.25;
 const FRIENDS_ZOOM = 0.4;
 const INBOX_RAIL_WIDTH = 46; // Matches the local shell rail; never overlap it with the native inbox view.
@@ -29,6 +31,13 @@ const DOCUMENT_TIMEOUT = 35000;
 const OPEN_TIMEOUT = 25000;
 const MAX_NEW_CHAT_RECIPIENTS = 50;
 const CHAT_CACHE_LIMIT = 2;
+const LOCKED_NOTICE_GROUP = 'onlydm-app-lock';
+const LOCKED_PROJECTION_EVENTS = new Set([
+  'inbox-ready', 'own-profile', 'inbox-count', 'thread-notification', 'need-inbox',
+  'chat-ready', 'chat-controls', 'thread-title', 'thread-person',
+  'friends-roster', 'friends-ready', 'friends-count', 'friends-error',
+  'account-panel-opened', 'account-panel-closed', 'projection-error',
+]);
 const WORK_NOTICES = [
   ['점검이 필요합니다.', 'A check is required.'],
   ['처리 대기 중인 항목이 있습니다.', 'An item is pending.'],
@@ -58,7 +67,9 @@ const webPreferences = {
 
 async function createOnlyDM({ notify, openExternal = (href) => shell.openExternal(href), updater, confirmDiscardDrafts,
   separateChatWindows = true } = {}) {
-  const settings = openSettings(app.getPath('userData'));
+  const userData = app.getPath('userData');
+  const settings = openSettings(userData);
+  const appLock = openAppLock(userData);
   const currentLanguage = () => resolveLanguage(settings.language, app.getLocale());
   let lang = currentLanguage();
   const dark = nativeTheme.shouldUseDarkColors;
@@ -135,7 +146,8 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 10, y: 8 } }
       : { titleBarOverlay: { color: initialPalette.chrome, symbolColor: initialPalette.chromeText, height: TITLEBAR_HEIGHT } }),
     backgroundColor: initialPalette.surface,
-    webPreferences: { ...webPreferences, preload: path.join(__dirname, 'shell-preload.cjs') },
+    // Paint the PIN surface before exposing a previously hidden window.
+    webPreferences: { ...webPreferences, backgroundThrottling: false, preload: path.join(__dirname, 'shell-preload.cjs') },
   });
   if (process.platform !== 'darwin') window.removeMenu();
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -162,13 +174,17 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
   let settingsLayer = null;
   let settingsInShell = false;
   let updating = false;
+  let nativeDialogAbort = null;
+  let lockCycle = 0;
+  let lockRendered = false;
+  let revealLock = false;
   let availableUpdate = null;
   let checkingUpdate = false;
   const updates = updater || (app.isPackaged && ['linux', 'darwin'].includes(process.platform)
     ? createUpdater({ version: app.getVersion(), platform: process.platform, arch: process.arch, executable: process.execPath })
     : null);
   let updateTimer;
-  const notifications = new Set();
+  const notifications = new Map();
   const announced = new Set();
   const calls = createCallHost({ parent: window, icon: windowIcon({ isPackaged: app.isPackaged }), lang });
   const callTitle = () => text('OnlyDM 통화', 'OnlyDM Call');
@@ -236,19 +252,35 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     return profile?.handle ? '@' + profile.handle : text('계정 ', 'Account ') + (index + 1);
   }
 
-  function showNotification({ title, body, onClick }) {
+  function showNotification({ title, body, onClick }, lockedOnly = false) {
     if (!Notification.isSupported()) return;
-    const notification = new Notification({ title, body });
+    const notification = new Notification({ title, body,
+      ...(lockedOnly && process.platform === 'darwin' ? { groupId: LOCKED_NOTICE_GROUP } : {}) });
     const forget = () => notifications.delete(notification);
-    notifications.add(notification);
+    notifications.set(notification, lockedOnly);
     notification.once('click', onClick);
     notification.once('close', forget);
     notification.once('failed', forget);
     notification.show();
   }
 
+  function closeNotifications(lockedOnly = false) {
+    for (const [notification, privateNotice] of notifications) {
+      if (lockedOnly && !privateNotice) continue;
+      notifications.delete(notification);
+      notification.removeAllListeners();
+      notification.close();
+    }
+    if (lockedOnly && process.platform === 'darwin' && !notify) Notification.removeGroup?.(LOCKED_NOTICE_GROUP);
+  }
+
+  function dismissPrivateNotifications() {
+    closeNotifications();
+    if (process.platform === 'darwin' && !notify) Notification.removeAll?.();
+  }
+
   function threadNotification(profileId, message) {
-    if (closed || !shellLoaded || accountSwitching) return;
+    if (closed || !shellLoaded || (accountSwitching && !appLock.locked)) return;
     const profile = profiles.list.find(({ id }) => id === profileId);
     if (!profile) return;
     const handle = profileId === profiles.activeId ? ownHandle() : profile.handle?.toLowerCase();
@@ -275,6 +307,17 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     announced.add(fingerprint);
     while (announced.size > 512) announced.delete(announced.values().next().value);
     if (!settings.notificationsEnabled) return;
+    const deliver = typeof notify === 'function' ? notify : showNotification;
+    const workNotice = settings.workModeEnabled ? text(...WORK_NOTICES[randomInt(WORK_NOTICES.length)]) : '';
+    const genericBody = text('새 메시지가 도착했습니다.', 'A new message has arrived.');
+    if (appLock.locked) {
+      const cycle = lockCycle;
+      try {
+        deliver({ title: workNotice ? text('시스템', 'System') : 'OnlyDM', body: workNotice || genericBody,
+          onClick: () => { if (appLock.locked && cycle === lockCycle) showWindow(); } }, true);
+      } catch { console.error('OnlyDM could not show a notification.'); }
+      return;
+    }
     const room = allChats().find(candidate => thread ? thread.id === candidate.target.id
       : key === candidate.key || key === 'name:' + candidate.title);
     const sameThread = !!room;
@@ -284,7 +327,9 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     if (sameAccount && sameThread && room.status === 'ready'
         && currentRoute(room)?.id === room.target.id && room.view.getVisible()
         && owner.isVisible() && !owner.isMinimized() && owner.isFocused()) return;
+    const cycle = lockCycle;
     const onClick = () => {
+      if (appLock.locked || cycle !== lockCycle) { showWindow(); return; }
       if (closed || updating || accountSwitching || window.isDestroyed()) return;
       const currentProfile = profiles.list.find(({ id }) => id === profileId);
       const currentHandle = profileId === profiles.activeId ? ownHandle() : currentProfile?.handle?.toLowerCase();
@@ -307,19 +352,16 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
       if (inbox.status === 'ready' && currentRoute(inbox)?.kind === 'inbox') inbox.contents.focus();
     };
     try {
-      const notice = settings.workModeEnabled ? WORK_NOTICES[randomInt(WORK_NOTICES.length)] : null;
       const book = profileId === profiles.activeId ? contacts : openContacts(app.getPath('userData'), contactIdentity(profileId));
       const shown = book.display(thread?.href || book.threadUrl(key), title, key);
       const caption = message.caption?.[lang];
       const previewLimit = 500;
       const localizedPreview = typeof caption === 'string' && caption.length <= previewLimit ? cleanText(caption).trim() : '';
       const displayPreview = localizedPreview || cleanText(preview).slice(0, previewLimit);
-      (typeof notify === 'function' ? notify : showNotification)({
+      deliver({
         profileId,
-        title: notice ? text('시스템', 'System') : profileLabel(profileId) + ' · ' + (shown || text('새 메시지', 'New message')),
-        body: notice ? text(...notice) : settings.notificationPreviewEnabled && displayPreview
-          ? displayPreview
-          : text('새 메시지가 도착했습니다.', 'A new message has arrived.'),
+        title: workNotice ? text('시스템', 'System') : profileLabel(profileId) + ' · ' + (shown || text('새 메시지', 'New message')),
+        body: workNotice || (settings.notificationPreviewEnabled && displayPreview ? displayPreview : genericBody),
         onClick,
       });
     } catch {
@@ -343,6 +385,8 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     });
     const contents = view.webContents;
     const layer = settingsLayer = { view, ready: false };
+    contents.ipc.handle(SUBMIT_PIN, submitPin);
+    contents.on('before-input-event', onLockShortcut);
     view.setBackgroundColor('#00000000');
     view.setVisible(false);
     window.contentView.addChildView(view);
@@ -382,6 +426,19 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     const headerHeight = TITLEBAR_HEIGHT + HEADER_HEIGHT + (listPane ? SEARCH_HEIGHT : 0);
     inbox.view.setBounds({ x: railWidth, y: headerHeight, width: Math.max(0, width - railWidth), height: Math.max(0, height - headerHeight) });
     if (shownChat) shownChat.view.setBounds({ x: 0, y: TITLEBAR_HEIGHT + HEADER_HEIGHT, width, height: Math.max(0, height - TITLEBAR_HEIGHT - HEADER_HEIGHT) });
+    const palette = appPalette(settings.chatTheme, settings.appColors, nativeTheme.shouldUseDarkColors);
+    const appearance = { lang, dark: palette.dark, appPalette: palette, platform: process.platform };
+    window.setBackgroundColor(palette.surface);
+    if (process.platform !== 'darwin') window.setTitleBarOverlay({ color: palette.chrome, symbolColor: palette.chromeText, height: TITLEBAR_HEIGHT });
+    if (appLock.locked) {
+      const state = { ...appearance, locked: true, pinLength: appLock.length, lockRetryAt: appLock.retryAt };
+      window.webContents.send('onlydm:state', { ...state, lockCycle });
+      for (const remote of allChats()) {
+        if (remote.window && !remote.window.isDestroyed() && remote.shellReady) remote.window.webContents.send('onlydm:state', state);
+      }
+      refreshTrayWindow();
+      return;
+    }
     const settingsOverlayOpen = settingsOpen && !settingsInShell;
     const overlay = (settingsOpen && settingsInShell) || newChatOpen || updating;
     inbox.view.setVisible(!!show && !overlay && visible === inbox);
@@ -394,14 +451,8 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     const countText = pane === 'friends' ? text('친구 ', 'Friends ') + (friendsCount ?? contacts.friends.length)
       : counts ? text('대화 ' + counts.count, 'Chats ' + counts.count)
       + (counts.unread ? text(' · 안 읽음 ', ' · Unread ') + counts.unread : '') : '';
-    const palette = appPalette(settings.chatTheme, settings.appColors, nativeTheme.shouldUseDarkColors);
-    window.setBackgroundColor(palette.surface);
-    if (process.platform !== 'darwin') window.setTitleBarOverlay({ color: palette.chrome, symbolColor: palette.chromeText, height: TITLEBAR_HEIGHT });
     const state = {
-      lang,
-      dark: palette.dark,
-      appPalette: palette,
-      platform: process.platform,
+      ...appearance,
       pane,
       profiles: profiles.list.map(({ id }) => ({ id, label: profileLabel(id) })),
       activeProfileId: profiles.activeId,
@@ -415,6 +466,9 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
       notificationPreviewEnabled: settings.notificationPreviewEnabled,
       startInTray: settings.startInTray,
       autoStart: autoStart.enabled,
+      appLockEnabled: appLock.enabled,
+      pinLength: appLock.length,
+      lockRetryAt: appLock.retryAt,
       chatControls: shownChat?.controls || { voice: false, video: false, info: false },
       chatRenameEnabled: !!shownChat && shownChat.status === 'ready',
       query,
@@ -465,7 +519,13 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
           : remote.status === 'error' ? text('대화방을 불러오지 못했습니다. 새로고침해 주세요.', 'Could not load the chat. Use Reload.')
             : text('대화방을 여는 중입니다.', 'Opening chat…') });
     }
-    if (tray?.refresh() === false && process.platform !== 'darwin' && !window.isVisible()) window.showInactive();
+    refreshTrayWindow();
+  }
+
+  function refreshTrayWindow() {
+    if (tray?.refresh() !== false || process.platform === 'darwin' || window.isVisible()) return;
+    if (appLock.locked) showWindow();
+    else window.showInactive();
   }
 
   function command(remote, data) {
@@ -502,8 +562,15 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     finally { clearTimeout(timer); }
   }
 
+  async function showAppMessageBox(options) {
+    const abort = nativeDialogAbort = new AbortController();
+    try { return await dialog.showMessageBox(window, { ...options, signal: abort.signal }); }
+    finally { if (nativeDialogAbort === abort) nativeDialogAbort = null; }
+  }
+
   async function confirmCloseForMaintenance(action = 'quit') {
-    if (updating || closed) return false;
+    if (updating || closed || (appLock.locked && action !== 'quit')) return false;
+    const cycle = lockCycle;
     updating = true;
     sync();
     let proceed = false;
@@ -515,7 +582,9 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
         if (present === true) { draft = true; break; }
         if (present !== false) draft = null;
       }
+      if (closed || cycle !== lockCycle) return false;
       if (draft !== false) {
+        if (appLock.locked) { showWindow(); return false; }
         const title = action === 'logout' ? text('로그아웃', 'Log out')
           : action === 'update' ? labels.update : text('종료', 'Quit');
         const message = draft === true
@@ -524,9 +593,10 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
           : text('초안을 확인하지 못했습니다. 계속하면 보내지 않은 메시지가 사라질 수 있습니다.',
             'Could not check for drafts. Continuing may discard unsent messages.');
         proceed = confirmDiscardDrafts ? await confirmDiscardDrafts(message) === true
-          : (await dialog.showMessageBox(window, { type: 'warning', title, message, buttons: [title, text('취소', 'Cancel')],
+          : (await showAppMessageBox({ type: 'warning', title, message, buttons: [title, text('취소', 'Cancel')],
             defaultId: 1, cancelId: 1, noLink: true })).response === 0;
       } else proceed = true;
+      if (closed || cycle !== lockCycle) proceed = false;
       return proceed;
     } finally {
       if (!proceed) { updating = false; sync(); }
@@ -550,7 +620,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     } catch {
       updating = false;
       sync();
-      if (!closed) await dialog.showMessageBox(window, { type: 'error', title: labels.update, buttons: [text('확인', 'OK')], noLink: true,
+      if (!closed && !appLock.locked) await showAppMessageBox({ type: 'error', title: labels.update, buttons: [text('확인', 'OK')], noLink: true,
         message: text('업데이트를 시작하지 못했습니다. 현재 앱을 계속 사용할 수 있습니다.',
           'Could not start the update. You can keep using the current app.') });
     }
@@ -601,8 +671,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     remote.disposed = true;
     clearTimeout(remote.deadline);
     for (const [event, listener] of remote.listeners) remote.contents.removeListener(event, listener);
-    const owner = remote.window || window;
-    if (!owner.isDestroyed()) owner.contentView.removeChildView(remote.view);
+    detachRemote(remote);
     if (!remote.contents.isDestroyed()) remote.contents.close({ waitForBeforeUnload: false });
     if (remote.window && !remote.window.isDestroyed()) remote.window.destroy();
   }
@@ -614,10 +683,10 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
   async function trimChatCache() {
     const aboveLimit = () => hiddenCachedChats().length + Number(hasInlineChat()) > CHAT_CACHE_LIMIT;
     for (const remote of hiddenCachedChats()) {
-      if (closed || updating || !aboveLimit()) return;
+      if (closed || updating || appLock.locked || !aboveLimit()) return;
       const revision = remote.hiddenRevision;
       if (await inspectDraft(remote) !== false) continue;
-      if (closed || updating || !aboveLimit()) return;
+      if (closed || updating || appLock.locked || !aboveLimit()) return;
       // Even a room hidden again during the check could have gained a draft.
       if (chatCache.get(remote.target.id) !== remote || remote.window?.isVisible() || revision !== remote.hiddenRevision) continue;
       chatCache.delete(remote.target.id);
@@ -710,16 +779,18 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
   }
 
   function openChat(route, title, key = '', pendingCall = null) {
-    if (updating) return;
+    if (updating || appLock.locked) return;
     if (hasInlineChat() || route?.kind !== 'thread') return;
     resetOpen();
     const cached = chatCache.get(route.id);
     chatCache.delete(route.id);
     let roomWindow = null;
     let remote;
+    const openingCycle = lockCycle;
     if (!cached && separateChatWindows) roomWindow = createChatWindow({
       icon: windowIcon({ isPackaged: app.isPackaged }), palette: appPalette(settings.chatTheme, settings.appColors, nativeTheme.shouldUseDarkColors),
-      lang, title, onReady: () => { if (remote && isCurrent(remote)) { remote.shellReady = true; sync(); } },
+      lang, title, canShow: () => lockCycle === openingCycle,
+      onReady: () => { if (remote && isCurrent(remote)) { remote.shellReady = true; sync(); } },
       onHide: () => { if (remote && isCurrent(remote)) hideChat(remote); },
       onDestroyed: () => {
         if (!remote) return;
@@ -733,14 +804,16 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     if (remote.window) {
       chatCache.set(route.id, remote);
       if (!cached) {
+        remote.window.webContents.on('before-input-event', onLockShortcut);
         remote.window.on('resize', sync);
         remote.window.on('show', () => {
+          if (appLock.locked) { remote.window.hide(); return; }
           sync();
           reportChatRead(remote);
         });
         remote.window.on('hide', sync);
         remote.window.on('focus', () => {
-          if (remote.disposed) return;
+          if (remote.disposed || appLock.locked) return;
           chat = remote;
           reportChatRead(remote);
         });
@@ -845,7 +918,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
 
   function openPendingNotification() {
     const requested = pendingNotification;
-    if (!requested || inbox.status !== 'ready' || currentRoute(inbox)?.kind !== 'inbox'
+    if (appLock.locked || !requested || inbox.status !== 'ready' || currentRoute(inbox)?.kind !== 'inbox'
       || (requested.handle && !ownHandle())) return;
     pendingNotification = null;
     if (requested.profileId === profiles.activeId && (!requested.handle || requested.handle === ownHandle())) requestOpen(requested);
@@ -910,10 +983,50 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
 
   function showWindow() {
     if (closed || window.isDestroyed()) return;
+    if (appLock.locked && !lockRendered) { revealLock = true; return; }
+    revealLock = false;
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
-    if (settingsLayer?.ready) settingsLayer.view.webContents.focus();
+    if (appLock.locked) window.webContents.focus();
+    else if (settingsLayer?.ready) settingsLayer.view.webContents.focus();
+  }
+
+  function lockNow() {
+    if (closed || !appLock.lock()) return;
+    lockCycle++;
+    lockRendered = false;
+    window.hide();
+    window.setTitle('OnlyDM');
+    nativeDialogAbort?.abort();
+    settingsOpen = newChatOpen = false;
+    disposeSettingsLayer();
+    pendingNotification = null;
+    resetOpen();
+    calls.close();
+    for (const remote of [inbox, friends, ...allChats()].filter(Boolean)) {
+      detachRemote(remote);
+      remote.pendingCall = null;
+      remote.readReported = false;
+      const room = remote.window;
+      if (room && !room.isDestroyed()) {
+        room.setTitle('OnlyDM');
+        if (process.platform === 'darwin') room.excludedFromShownWindowsMenu = true;
+        room.hide();
+      }
+    }
+    dismissPrivateNotifications();
+    sync();
+    showWindow();
+  }
+
+  function onLockShortcut(event, input) {
+    const mac = process.platform === 'darwin';
+    if (!appLock.enabled || input.type !== 'keyDown' || input.key?.toLowerCase() !== 'l'
+        || (mac ? !input.meta || input.control : !input.control || input.meta) || input.alt || input.shift) return false;
+    event.preventDefault();
+    if (!input.isAutoRepeat) lockNow();
+    return true;
   }
 
   function hideMainWindow() {
@@ -922,9 +1035,11 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
   }
 
   function trayAction(action, value) {
-    if (closed || updating) return;
-    if (action === 'show') showWindow();
-    else if (action === 'settings') { showWindow(); if (!separateChatWindows) goBack(); settingsOpen = true; sync(); }
+    if (closed) return;
+    if (action === 'lock') { lockNow(); return; }
+    if (action === 'show' || (action === 'settings' && appLock.locked)) { showWindow(); return; }
+    if (updating || (appLock.locked && action !== 'quit')) return;
+    if (action === 'settings') { showWindow(); if (!separateChatWindows) goBack(); settingsOpen = true; sync(); }
     else if (action === 'quit') void confirmCloseForMaintenance().then(proceed => { if (proceed) app.quit(); });
     else if (action === 'work-mode') { settingsErrorKey = settings.setWorkMode(value) ? '' : 'settingsError'; sync(); }
     else if (action === 'theme') {
@@ -943,6 +1058,19 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     }
   }
 
+  function attachRemote(remote) {
+    if (appLock.locked) return;
+    const owner = remote.window || window;
+    owner.contentView.addChildView(remote.view);
+    if (!remote.window && settingsLayer) owner.contentView.addChildView(settingsLayer.view);
+  }
+
+  function detachRemote(remote) {
+    remote.view.setVisible(false);
+    const owner = remote.window || window;
+    if (!owner.isDestroyed()) owner.contentView.removeChildView(remote.view);
+  }
+
   function makeRemote(kind, instagram, target = null, title = '', roomWindow = null) {
     const view = new WebContentsView({
       webPreferences: {
@@ -956,10 +1084,9 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     const contents = view.webContents;
     const remote = { view, contents, kind, target, title, window: roomWindow, status: 'loading', injected: false, deadline: null };
     view.setVisible(false);
-    (roomWindow || window).contentView.addChildView(view);
-    if (!roomWindow && settingsLayer) window.contentView.addChildView(settingsLayer.view);
+    attachRemote(remote);
     contents.setWindowOpenHandler(details => {
-      if (remote.kind === 'chat' && remote.status === 'ready' && currentRoute(remote)?.kind === 'thread') {
+      if (!appLock.locked && remote.kind === 'chat' && remote.status === 'ready' && currentRoute(remote)?.kind === 'thread') {
         const previous = calls.window;
         if (calls.open(details, instagram)) {
           const call = calls.window;
@@ -1007,7 +1134,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
       },
       'render-process-gone': () => fail(remote),
       'before-input-event': (event, input) => {
-        if (input.type !== 'keyDown' || input.key !== 'F5' || updating) return;
+        if (onLockShortcut(event, input) || appLock.locked || input.type !== 'keyDown' || input.key !== 'F5' || updating) return;
         event.preventDefault();
         load(remote, remote.kind === 'friends' ? 'https://www.instagram.com/' + ownHandle() + '/'
           : remote.target?.href || INBOX);
@@ -1170,11 +1297,11 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     sync();
     // Reapply after showing the view since navigation and compositor attachment can reset zoom.
     applyProjectionZoom(remote);
-    if (remote === active() && !settingsOpen && !updating) remote.contents.focus();
+    if (remote === active() && !appLock.locked && !settingsOpen && !updating) remote.contents.focus();
   }
 
   function reportChatRead(remote) {
-    if (!isCurrent(remote) || remote.status !== 'ready' || remote.readReported || updating || accountSwitching
+    if (!isCurrent(remote) || remote.status !== 'ready' || remote.readReported || appLock.locked || updating || accountSwitching
         || inbox?.status !== 'ready' || !inbox.injected || remote.contents.session !== inbox.contents.session
         || currentRoute(remote)?.id !== remote.target.id || !remote.view.getVisible()) return;
     const owner = remote.window || window;
@@ -1203,6 +1330,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
       : event.sender === friends?.contents ? friends
       : [...chatCache.values()].find(candidate => event.sender === candidate.contents);
     if (!isCurrent(remote) || !event.senderFrame || event.senderFrame !== remote.contents.mainFrame || !message || typeof message !== 'object') return;
+    if (appLock.locked && !LOCKED_PROJECTION_EVENTS.has(message.type)) return;
     const route = remoteRoute(remote, event.senderFrame.url);
     if (remote === friends) {
       if (route?.kind !== 'profile') return;
@@ -1224,7 +1352,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     }
     if (remote === inbox) {
       if (!route || (route.kind !== 'inbox' && route.kind !== 'thread')) return;
-      if (accountSwitching) {
+      if (accountSwitching && !(appLock.locked && message.type === 'thread-notification')) {
         if (message.type === 'account-panel-opened' && route.kind === 'inbox') {
           clearTimeout(accountPanelTimer);
           accountPanelTimer = null;
@@ -1316,23 +1444,45 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     }
   }
 
-  const from = (event, contents) => contents && event.sender === contents && event.senderFrame === contents.mainFrame;
+  const from = (event, contents) => contents && event.sender === contents && event.senderFrame && event.senderFrame === contents.mainFrame;
   const fromSettings = event => settingsOpen && from(event, settingsInShell ? window.webContents : settingsLayer?.view.webContents);
   const shellCommand = handler => (event, value) => {
-    if (!closed && !updating && from(event, window.webContents)) handler(value);
+    if (!closed && !appLock.locked && !updating && from(event, window.webContents)) handler(value);
   };
   const settingsCommand = handler => (event, value) => {
-    if (!closed && !updating && fromSettings(event)) handler(value);
+    if (!closed && !appLock.locked && !updating && fromSettings(event)) handler(value);
   };
   const roomCommand = handler => (event, value) => {
-    if (closed || updating) return;
-    const remote = allChats().find(candidate => candidate.window?.webContents === event.sender
-      && event.senderFrame === event.sender.mainFrame);
+    if (closed || appLock.locked || updating) return;
+    const remote = allChats().find(candidate => from(event, candidate.window?.webContents));
     if (remote) handler(value, remote);
-    else if (event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame) handler(value);
+    else if (from(event, window.webContents)) handler(value);
   };
+
+  async function submitPin(event, action, pin, confirmation) {
+    if (closed || (action === 'unlock'
+      ? !lockRendered || !from(event, window.webContents)
+      : appLock.locked || updating || !fromSettings(event))) return 'denied';
+    const result = await appLock.submit(action, pin, confirmation);
+    if (closed) return 'denied';
+    if (result === 'ok' && action === 'unlock') {
+      closeNotifications(true);
+      for (const remote of [inbox, friends, ...allChats()].filter(isCurrent)) {
+        attachRemote(remote);
+        if (process.platform === 'darwin' && remote.window && !remote.window.isDestroyed()) remote.window.excludedFromShownWindowsMenu = false;
+      }
+    }
+    sync();
+    return result;
+  }
+
   const handlers = new Map([
     ['onlydm:projection', onProjection],
+    ['onlydm:lock-ready', (event, cycle) => {
+      if (closed || !appLock.locked || cycle !== lockCycle || !from(event, window.webContents)) return;
+      lockRendered = true;
+      if (revealLock) showWindow();
+    }],
     ['onlydm:back', roomCommand((_value, remote) => remote?.window ? hideChat(remote) : goBack())],
     ['onlydm:update', shellCommand(() => { void installUpdate(); })],
     ['onlydm:show-friends', shellCommand(showFriends)],
@@ -1367,7 +1517,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
       sync();
     })],
     ['onlydm:settings', (event, open) => {
-      if (closed || updating || typeof open !== 'boolean') return;
+      if (closed || appLock.locked || updating || typeof open !== 'boolean') return;
       if (open ? !from(event, window.webContents) || hasInlineChat() || accountSwitching || pendingOpen
         : !fromSettings(event)) return;
       settingsOpen = open;
@@ -1413,14 +1563,21 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
       else sync();
     })],
   ]);
+  if (appLock.locked) dismissPrivateNotifications();
   replaceInbox();
   tray = createTray({ getState: () => ({ lang, theme: settings.chatTheme,
     workModeEnabled: settings.workModeEnabled, notificationsEnabled: settings.notificationsEnabled,
     notificationPreviewEnabled: settings.notificationPreviewEnabled, startInTray: settings.startInTray,
-    autoStart: autoStart.enabled, unreadCount: counts?.unread || 0 }), onAction: trayAction,
+    autoStart: autoStart.enabled, unreadCount: counts?.unread || 0,
+    appLockEnabled: appLock.enabled, locked: appLock.locked }), onAction: trayAction,
     icon: windowIcon({ isPackaged: app.isPackaged }), lang });
   for (const [channel, handler] of handlers) ipcMain.on(channel, handler);
+  window.webContents.ipc.handle(SUBMIT_PIN, submitPin);
+  window.webContents.on('before-input-event', onLockShortcut);
   window.on('resize', sync);
+  window.on('show', () => {
+    if (appLock.locked && !lockRendered) { revealLock = true; window.hide(); }
+  });
   window.on('focus', () => { if (hasInlineChat()) reportChatRead(chat); });
   window.on('blur', () => { if (hasInlineChat()) chat.readReported = false; });
   window.on('closed', () => {
@@ -1433,11 +1590,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     background.close();
     calls.close();
     tray?.destroy();
-    for (const notification of notifications) {
-      notification.removeAllListeners();
-      notification.close();
-    }
-    notifications.clear();
+    closeNotifications();
     disposeSettingsLayer();
     clearChats();
     disposeRemote(inbox);
@@ -1453,10 +1606,11 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     updateTimer = setInterval(() => { void checkForUpdates(); }, 6 * 60 * 60 * 1000);
     updateTimer.unref();
   }
-  if (!settings.startInTray || !tray.available) window.show();
+  const shouldHideAtStartup = () => settings.startInTray && tray.available && !appLock.locked;
+  if (!shouldHideAtStartup()) showWindow();
   load(inbox, INBOX);
   return { window, confirmCloseForMaintenance, show: showWindow,
-    get hasTray() { return tray.available; }, get hideAtStartup() { return settings.startInTray && tray.available; },
+    get hasTray() { return tray.available; }, get hideAtStartup() { return shouldHideAtStartup(); },
     get settingsContents() { return settingsOpen ? (settingsInShell ? window.webContents : settingsLayer?.view.webContents) : undefined; },
     get inbox() { return inbox.view; }, get friends() { return friends?.view; }, get chat() { return chat?.view; },
     get chatWindow() { return chat?.window; }, get chatWindows() { return allChats().map(room => room.window).filter(Boolean); } };

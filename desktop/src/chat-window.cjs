@@ -4,7 +4,7 @@ const path = require('node:path');
 const { BrowserWindow } = require('electron');
 
 // The owner supplies room views/state and explicitly destroys windows during disposal.
-function createChatWindow({ icon, palette = {}, lang = 'en', title, onHide, onReady, onDestroyed } = {}) {
+function createChatWindow({ icon, palette = {}, lang = 'en', title, canShow, onHide, onReady, onDestroyed } = {}) {
   const window = new BrowserWindow({
     title: title || (lang === 'ko' ? 'OnlyDM 채팅' : 'OnlyDM Chat'),
     icon,
@@ -76,7 +76,7 @@ function createChatWindow({ icon, palette = {}, lang = 'en', title, onHide, onRe
   }).then(() => {
     if (!disposed) return onReady?.(window);
   }).then(() => {
-    if (disposed || hidden || window.isDestroyed() || contents.isDestroyed()) return;
+    if (disposed || hidden || window.isDestroyed() || contents.isDestroyed() || canShow?.() === false) return;
     window.show();
     window.focus();
   }).catch(dispose);

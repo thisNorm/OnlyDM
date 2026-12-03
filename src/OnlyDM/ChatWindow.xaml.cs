@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
@@ -14,6 +15,7 @@ public partial class ChatWindow : Window
     private readonly AppSettings _settings;
     private bool _ready;
     private bool _allowClose;
+    private bool _appLocked;
 
     // Whose conversation this is, as reported by the page itself. Without it there is
     // nothing to hang a nickname on, which is the case for group chats.
@@ -102,6 +104,15 @@ public partial class ChatWindow : Window
     {
         _allowClose = true;
         Close();
+    }
+
+    internal void SetAppLocked(bool locked)
+    {
+        _appLocked = locked;
+        if (!locked) return;
+        _pendingCall = null;
+        foreach (var popup in OwnedWindows.OfType<Window>().ToArray()) popup.Close();
+        Hide();
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -303,7 +314,7 @@ public partial class ChatWindow : Window
     {
         var mode = _pendingCall;
         _pendingCall = null;
-        if (string.IsNullOrWhiteSpace(mode) || ChatBrowser.CoreWebView2 is null) return;
+        if (_appLocked || string.IsNullOrWhiteSpace(mode) || ChatBrowser.CoreWebView2 is null) return;
 
         ChatBrowser.CoreWebView2.PostWebMessageAsJson(
             JsonSerializer.Serialize(new { type = "start-call", mode }));
@@ -390,6 +401,12 @@ public partial class ChatWindow : Window
 
     private async void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
     {
+        if (_appLocked)
+        {
+            args.Handled = true;
+            return;
+        }
+
         // Only Instagram's own call request can create an embedded call window.
         // A link to the same address in the message history is still a browser link.
         var chatLink = args.Name == "onlydm-external-link";
@@ -466,8 +483,8 @@ public partial class ChatWindow : Window
             child.NewWindowRequested += (_, nested) => nested.Handled = true;
             child.DownloadStarting += (_, download) => download.Cancel = true;
 
-            args.NewWindow = child;
             args.Handled = true;
+            if (!_appLocked && host.IsVisible) args.NewWindow = child;
         }
         catch (Exception)
         {
@@ -626,7 +643,7 @@ public partial class ChatWindow : Window
 
     private void ReportThreadRead()
     {
-        if (!_allowClose && _chatReady && IsVisible && IsActive && WindowState != WindowState.Minimized
+        if (!_allowClose && !_appLocked && _chatReady && IsVisible && IsActive && WindowState != WindowState.Minimized
             && ChatBrowser.CoreWebView2 is { } core && IsCurrentThread(core.Source))
         {
             ThreadRead?.Invoke();

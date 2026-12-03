@@ -15,10 +15,12 @@ internal sealed class AccountInboxWatcher : IDisposable
     private readonly string _script;
     private readonly Action<string, JsonElement> _notify;
     private CoreWebView2Controller? _controller;
+    private bool _hasInboxBaseline;
     private bool _stopped;
     private long? _retryAfter;
 
     public string? StopReason { get; private set; }
+    public bool HasInboxBaseline => !_stopped && _hasInboxBaseline;
     public bool CanRetry => _retryAfter.HasValue;
     public bool IsRetryDue(long now) => _controller is null && _retryAfter <= now;
 
@@ -41,9 +43,11 @@ internal sealed class AccountInboxWatcher : IDisposable
         }
 
         _controller = controller;
-        controller.IsVisible = false;
         controller.Bounds = new Rectangle(0, 0, 390, 720);
         controller.ZoomFactor = 0.25;
+        // A hidden controller stops animation frames even with timer throttling disabled.
+        // The message-only parent still never shows a window on the desktop.
+        controller.IsVisible = true;
         var core = controller.CoreWebView2;
         core.IsMuted = true;
         core.Settings.AreDevToolsEnabled = false;
@@ -59,6 +63,7 @@ internal sealed class AccountInboxWatcher : IDisposable
             if (IsInbox(args.Uri))
             {
                 navigationId = args.NavigationId;
+                _hasInboxBaseline = false;
                 return;
             }
             args.Cancel = true;
@@ -113,10 +118,14 @@ internal sealed class AccountInboxWatcher : IDisposable
                 using var message = JsonDocument.Parse(args.WebMessageAsJson);
                 var root = message.RootElement;
                 if (root.ValueKind != JsonValueKind.Object
-                    || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String
-                    || type.GetString() != "thread-notification"
-                    || !root.TryGetProperty("title", out var title) || title.ValueKind != JsonValueKind.String)
+                    || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String) return;
+                if (type.GetString() == "notification-inbox-seeded")
+                {
+                    _hasInboxBaseline = true;
                     return;
+                }
+                if (type.GetString() != "thread-notification"
+                    || !root.TryGetProperty("title", out var title) || title.ValueKind != JsonValueKind.String) return;
                 var senderTitle = title.GetString()!;
                 // SourceChanged can arrive after an SPA's queued message.
                 var location = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("location.href"));
