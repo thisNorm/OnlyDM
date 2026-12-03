@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -9,6 +9,7 @@ namespace OnlyDM;
 
 public partial class SettingsWindow : Window
 {
+    private readonly AppLock _appLock;
     private AppLanguage _selectedLanguage;
     private ThemeKind _selectedTheme;
     private ChatColors _draftChatColors;
@@ -18,9 +19,10 @@ public partial class SettingsWindow : Window
     private bool _pickingSpectrum;
     private double _spectrumHue, _spectrumSaturation, _spectrumValue;
 
-    public SettingsWindow(AppSettings settings)
+    internal SettingsWindow(AppSettings settings, AppLock appLock)
     {
         InitializeComponent();
+        _appLock = appLock;
         SavedSettings = settings;
         _selectedLanguage = settings.Language;
         _selectedTheme = settings.Theme is ThemeKind.Dark or ThemeKind.Custom ? settings.Theme : ThemeKind.Light;
@@ -32,6 +34,7 @@ public partial class SettingsWindow : Window
         NotificationPreviewCheckBox.IsChecked = settings.NotificationPreviewEnabled;
         StartInTrayCheckBox.IsChecked = settings.StartInTray;
         WpfLanguage.Apply(this, _selectedLanguage);
+        RefreshAppLockSetting();
 
         foreach (var option in new[] { LightThemeOption, DarkThemeOption, CustomThemeOption })
         {
@@ -86,7 +89,27 @@ public partial class SettingsWindow : Window
     {
         _selectedLanguage = language;
         WpfLanguage.Apply(this, language);
+        RefreshAppLockSetting();
         RefreshLanguageSelection();
+    }
+
+    private void AppPinButton_Click(object sender, RoutedEventArgs e)
+    {
+        var palette = AppTheme.GetPalette(_selectedTheme, _draftAppColors);
+        new AppPinWindow(this, _appLock, _selectedLanguage, palette).ShowDialog();
+        RefreshAppLockSetting();
+    }
+
+    private void RefreshAppLockSetting()
+    {
+        string Text(string ko, string en) => AppLanguageChoice.Text(_selectedLanguage, ko, en);
+        AppLockSection.Text = Text("개인정보", "Privacy");
+        AppLockLabel.Text = Text("잠금 모드", "App lock");
+        AppLockDescription.Text = _appLock.IsConfigured
+            ? Text("앱을 시작할 때 PIN을 입력합니다. Ctrl+L 또는 트레이 메뉴에서 잠글 수 있습니다.",
+                "Enter your PIN at startup. Lock with Ctrl+L or from the tray.")
+            : Text("PIN을 설정하면 잠긴 화면에서 대화가 가려집니다.", "Set a PIN to hide chats when OnlyDM is locked.");
+        AppPinButton.Content = _appLock.IsConfigured ? Text("잠금 모드 끄기", "Turn off") : Text("PIN 설정", "Set PIN");
     }
 
     private void RefreshLanguageSelection()

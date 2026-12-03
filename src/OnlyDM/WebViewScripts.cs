@@ -1476,15 +1476,17 @@ public static class WebViewScripts
     }
   }
 
-  // Inactive accounts need only the newest source rows, not a projected list or
-  // a scroll through old conversations. Seed slowly mounting rows without alerts.
+  // Monitor only the newest source rows. Seed slowly mounting rows without alerts.
   let notificationBaselineAt = 0;
   function pollNotifications() {
     if (!isDirectPage() || isLoginPage()) return false;
     const firstPreviewAlerts = mergeVisibleRows();
     const all = Array.from(threadStore.values());
     if (!all.length) return false;
-    if (!notificationBaselineAt) notificationBaselineAt = performance.now() + 4000;
+    if (!notificationBaselineAt) {
+      notificationBaselineAt = performance.now() + 4000;
+      post({ type: 'notification-inbox-seeded' });
+    }
     if (performance.now() < notificationBaselineAt) {
       for (const item of all) rememberPreview(item);
       snapshotPrimed = true;

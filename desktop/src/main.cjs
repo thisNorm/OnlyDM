@@ -33,9 +33,7 @@ if (!app.requestSingleInstanceLock() || process.argv?.includes('--onlydm-cli-sto
     }
     if (quitting || !window || window.isDestroyed()) return;
     if (initial && controller?.hideAtStartup) return;
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+    controller.show();
   }
 
   async function stopFromCli() {

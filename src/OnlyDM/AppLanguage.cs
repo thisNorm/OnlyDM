@@ -68,7 +68,7 @@ public static class AppLanguageChoice
             ["Windows 시작 시 자동 실행"] = "Start with Windows",
             ["로그인하면 OnlyDM이 자동으로 실행됩니다."] = "OnlyDM starts automatically when you sign in.",
             ["트레이로 시작"] = "Start in tray",
-            ["실행할 때 창을 열지 않고 트레이에만 둡니다."] = "Start OnlyDM in the tray without opening its window.",
+            ["잠금 모드가 꺼져 있을 때 앱을 트레이로 시작합니다."] = "Start in the tray when app lock is off.",
             ["계정"] = "Account",
             ["OnlyDM에서 계정을 추가하거나 전환합니다. 로그인은 Instagram에서 진행합니다."] =
                 "Add or switch accounts in OnlyDM. Sign in directly on Instagram.",
@@ -80,7 +80,7 @@ public static class AppLanguageChoice
             ["열일 모드"] = "Work mode",
             ["알림 제목과 본문에서 보낸 사람과 메시지 내용을 가립니다."] = "Hide the sender and message from the notification title and body.",
             ["알림에 메시지 내용 표시"] = "Show message previews",
-            ["끄면 보낸 사람만 표시하고 내용은 숨깁니다."] = "When off, show only the sender and hide the message.",
+            ["끄면 보낸 사람이나 대화방 이름과 새 메시지 안내가 표시됩니다."] = "When off, show the sender or chat name and a new message notice.",
             ["취소"] = "Cancel",
             ["저장"] = "Save",
             ["대화상대 선택"] = "Select people",

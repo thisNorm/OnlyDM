@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('onlydm', {
   hide: () => ipcRenderer.send('onlydm:hide'),
   retry: () => ipcRenderer.send('onlydm:retry'),
   settings: (open) => ipcRenderer.send('onlydm:settings', open),
+  submitPin: (action, pin, confirmation) => ipcRenderer.invoke('onlydm:submit-pin', action, pin, confirmation),
+  lockReady: (cycle) => ipcRenderer.send('onlydm:lock-ready', cycle),
   setWorkMode: (enabled) => ipcRenderer.send('onlydm:work-mode', enabled),
   setChatTheme: (chatTheme, chatColors, appColors) => ipcRenderer.send('onlydm:chat-theme', { chatTheme, chatColors, appColors }),
   update: () => ipcRenderer.send('onlydm:update'),

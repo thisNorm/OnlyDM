@@ -43,20 +43,23 @@ function createTray({ getState, onAction, icon, lang = 'auto' }) {
       const text = (ko, en) => korean ? ko : en;
       const notifications = state.notificationsEnabled !== false;
       const workMode = state.workModeEnabled === true;
+      const locked = state.locked === true;
       const checkbox = (id, label, checked, enabled = true) => ({
-        id, label, type: 'checkbox', checked, enabled,
+        id, label, type: 'checkbox', checked, enabled: enabled && !locked,
         click: item => dispatch(current, id, item.checked),
       });
       const menu = Menu.buildFromTemplate([
         { id: 'show', label: text('OnlyDM 열기', 'Open OnlyDM'), click: () => dispatch(current, 'show') },
         { id: 'settings', label: text('설정', 'Settings'), click: () => dispatch(current, 'settings') },
+        ...(state.appLockEnabled ? [{ id: 'lock', label: text('지금 잠그기', 'Lock now'),
+          enabled: !locked, click: () => dispatch(current, 'lock') }] : []),
         { type: 'separator' },
         checkbox('notifications', text('알림 받기', 'Notifications'), notifications),
         checkbox('work-mode', text('열일 모드', 'Work mode'), workMode, notifications),
-        checkbox('notification-preview', text('메시지 내용 표시', 'Show message previews'),
+        checkbox('notification-preview', text('메시지 내용 표시', 'Show message text'),
           state.notificationPreviewEnabled !== false, notifications && !workMode),
         { type: 'separator' },
-        { id: 'theme', label: text('테마', 'Theme'), submenu: ['light', 'dark'].map(theme => ({
+        { id: 'theme', label: text('테마', 'Theme'), enabled: !locked, submenu: ['light', 'dark'].map(theme => ({
           id: 'theme-' + theme,
           label: theme === 'light' ? text('라이트', 'Light') : text('다크', 'Dark'),
           type: 'radio', checked: state.theme === theme, click: () => dispatch(current, 'theme', theme),
@@ -69,7 +72,7 @@ function createTray({ getState, onAction, icon, lang = 'auto' }) {
         { id: 'quit', label: text('종료', 'Quit'), click: () => dispatch(current, 'quit') },
       ]);
       const unread = Number.isSafeInteger(state.unreadCount) && state.unreadCount > 0 ? state.unreadCount : 0;
-      current.setToolTip(unread ? text(`OnlyDM - 읽지 않은 대화 ${unread}개`, `OnlyDM - ${unread} unread`) : 'OnlyDM');
+      current.setToolTip(unread && !locked ? text(`OnlyDM - 읽지 않은 대화 ${unread}개`, `OnlyDM - ${unread} unread`) : 'OnlyDM');
       // Linux requires setContextMenu again for checkbox and enabled-state updates.
       current.setContextMenu(menu);
       return true;

@@ -119,6 +119,22 @@ test('native menu exposes every requested action with current state and primitiv
   controller.destroy();
 });
 
+test('lock action follows PIN setup and a locked tray reveals no unread count', () => {
+  const h = host({ platform: 'darwin', locale: 'ko-KR' });
+  const controller = h.create();
+  assert.equal(h.item('lock'), undefined);
+  Object.assign(h.state, { lang: 'ko', appLockEnabled: true });
+  controller.refresh();
+  assert.equal(h.item('lock').label, '지금 잠그기');
+  h.activate('lock');
+  assert.deepEqual(h.actions, [{ action: 'lock', value: undefined }]);
+  h.state.locked = true;
+  controller.refresh();
+  assert.equal(h.trays.at(-1).tooltip, 'OnlyDM');
+  for (const id of ['lock', 'work-mode', 'notification-preview', 'theme', 'auto-start']) assert.equal(h.item(id).enabled, false);
+  h.activate('show');
+});
+
 test('refresh follows parent state and Windows notification dependencies, including Linux menu rebinding', () => {
   const h = host({ platform: 'linux' });
   const controller = h.create({ onAction(action, value) {

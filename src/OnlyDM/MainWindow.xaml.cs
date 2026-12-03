@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.ComponentModel;
@@ -65,9 +65,11 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _settings = SettingsStore.Load();
+        _appLocked = _appLock.IsConfigured;
+        Activated += (_, _) => FocusLockPin();
         StateChanged += (_, _) => UpdateMaximizeButton();
         _roster.AddRange(FriendsStore.Load());
-        _trayIconService = new TrayIconService(OpenFromTray, OpenSettingsFromTray, RequestExit);
+        _trayIconService = new TrayIconService(OpenFromTray, OpenSettingsFromTray, LockOrUnlockFromTray, RequestExit);
         _trayIconService.ThemeChanged += Tray_ThemeChanged;
         _trayIconService.AutoStartChanged += Tray_AutoStartChanged;
         _trayIconService.NotificationsChanged += Tray_NotificationsChanged;
@@ -82,9 +84,10 @@ public partial class MainWindow : Window
         ApplyTheme();
         ApplyLanguage();
         UpdateTrayQuickSettings();
+        ApplyAppLockState();
 
-        // An explicit account switch must show the new window even with tray startup enabled.
-        if (_settings.StartInTray && Application.Current is not App { ShowOnAccountSwitch: true })
+        // Show the PIN prompt at startup even when tray startup is enabled.
+        if (!_appLocked && _settings.StartInTray && Application.Current is not App { ShowOnAccountSwitch: true })
         {
             ContentRendered += HideOnFirstRender;
         }
@@ -445,23 +448,27 @@ public partial class MainWindow : Window
         {
             using var message = JsonDocument.Parse(e.WebMessageAsJson);
             if (!message.RootElement.TryGetProperty("type", out var typeElement)) return;
+            var type = typeElement.GetString();
+            if (_appLocked && type is ("open-thread" or "request-open" or "open-friend-chat" or "open-friend-call"
+                or "switch-account" or "set-alias" or "close-window" or "friends-error")) return;
 
             if (ReferenceEquals(sender, Browser.CoreWebView2)
                 && NavigationPolicy.IsLoginUri(Browser.Source)
-                && typeElement.GetString() != "login-ready") return;
+                && type != "login-ready") return;
 
             var fromInbox = ReferenceEquals(sender, Browser.CoreWebView2)
                 && Uri.TryCreate(e.Source, UriKind.Absolute, out var inboxSource)
                 && NavigationPolicy.IsInboxUri(inboxSource)
                 && NavigationPolicy.IsInboxUri(Browser.Source);
 
-            switch (typeElement.GetString())
+            switch (type)
             {
                 case "open-thread":
                     HandleOpenThreadMessage(message.RootElement);
                     break;
                 case "thread-notification":
-                    HandleThreadNotification(message.RootElement);
+                    if (fromInbox && (!_accountWatchers.TryGetValue(AccountStore.Current.SelectedId, out var monitor)
+                        || !monitor.HasInboxBaseline)) HandleThreadNotification(message.RootElement);
                     break;
                 case "inbox-ready":
                 case "login-ready":
@@ -653,7 +660,7 @@ public partial class MainWindow : Window
         _inboxCountKnown = true;
         if (_inboxCount > 0 && !_inboxProjected && !_friendsView) ShowProjectedInbox();
         UpdateInboxHeader();
-        Title = _unreadCount > 0 ? $"OnlyDM ({_unreadCount})" : "OnlyDM";
+        UpdateWindowTitle();
         _trayIconService.UpdateUnreadCount(_unreadCount);
     }
 
@@ -678,14 +685,14 @@ public partial class MainWindow : Window
             var sameThread = string.IsNullOrWhiteSpace(key)
                 ? chat.ThreadTitle == title
                 : chat.ThreadIdentity == key;
-            if (sameThread && chat.IsVisible && chat.IsActive) return true;
+            if (sameThread && chat.IsVisible && chat.IsActive && chat.WindowState != WindowState.Minimized) return true;
         }
         return false;
     }
 
     private void OpenThreadByKey(string? key, string title)
     {
-        if (_installingUpdate) return;
+        if (_appLocked || _installingUpdate) return;
         foreach (var pair in _chatWindows)
         {
             var sameThread = string.IsNullOrWhiteSpace(key)
@@ -797,7 +804,7 @@ public partial class MainWindow : Window
 
     private void OpenThread(Uri threadUri, string? title, string? rowKey)
     {
-        if (_installingUpdate) return;
+        if (_appLocked || _installingUpdate) return;
         RememberThread(title, threadUri, rowKey);
         var key = ThreadKey(threadUri);
         if (_chatWindows.TryGetValue(key, out var existing))
@@ -813,6 +820,7 @@ public partial class MainWindow : Window
         _pendingCallMode = null;
         _chatWindows[key] = chatWindow;
         chatWindow.ThreadRead += () => MarkInboxThreadRead(threadUri, chatWindow.InboxRowKey);
+        chatWindow.PreviewKeyDown += (_, args) => HandleAppLockShortcut(args);
         chatWindow.Closed += (_, _) => _chatWindows.Remove(key);
         chatWindow.IsVisibleChanged += (_, e) =>
         {
@@ -831,6 +839,16 @@ public partial class MainWindow : Window
     // keys whenever it holds focus. This covers the WPF chrome (search box, rail).
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (HandleAppLockShortcut(e)) return;
+        if (_appLocked)
+        {
+            if (e.Key == System.Windows.Input.Key.Escape)
+            {
+                e.Handled = true;
+                Hide();
+            }
+            return;
+        }
         if (UpdateButton.IsKeyboardFocusWithin && e.Key != System.Windows.Input.Key.Escape) return;
         if (NavigationPolicy.IsLoginUri(Browser.Source)) return;
         // Let a focused native button keep its normal Enter/click behavior. The window
@@ -1186,15 +1204,17 @@ public partial class MainWindow : Window
 
     public async void OpenSettings()
     {
-        if (_installingUpdate) return;
+        if (_appLocked || _installingUpdate) return;
         if (OwnedWindows.OfType<SettingsWindow>().FirstOrDefault() is { } openSettings)
         {
             openSettings.Activate();
             return;
         }
 
-        var dialog = new SettingsWindow(_settings) { Owner = this };
-        if (dialog.ShowDialog() != true) return;
+        var dialog = new SettingsWindow(_settings, _appLock) { Owner = this };
+        var saved = dialog.ShowDialog() == true;
+        ApplyAppLockState();
+        if (!saved || _appLocked) return;
 
         var previousLanguageCode = AppLanguageChoice.InstagramCode(_settings.Language);
         _settings = dialog.SavedSettings;
@@ -1225,6 +1245,7 @@ public partial class MainWindow : Window
     private void ResetIdentityViews()
     {
         _identityResetting = true;
+        RefreshAccountWatchers();
         _instagramLanguageChecked = false;
         _languageSwitchAttempts = 0;
         foreach (var chat in new List<ChatWindow>(_chatWindows.Values)) chat.ForceClose();
@@ -1251,7 +1272,8 @@ public partial class MainWindow : Window
 
     private void OpenAccountPanel()
     {
-        if (_installingUpdate || _refreshAccountChooserLanguage is not null || _restarting || Application.Current is not App) return;
+        if (_appLocked || _installingUpdate || _refreshAccountChooserLanguage is not null || _restarting
+            || Application.Current is not App) return;
 
         OpenFromTray();
         var accounts = AccountStore.Current;
@@ -1362,7 +1384,7 @@ public partial class MainWindow : Window
         {
             _refreshAccountChooserLanguage();
             var accepted = dialog.ShowDialog() == true;
-            if (_restarting) return;
+            if (_appLocked || _restarting) return;
             if (chooseInstagramProfile)
             {
                 ShowChatView();
@@ -1388,7 +1410,7 @@ public partial class MainWindow : Window
 
     private void SwitchAccount(Guid? selected)
     {
-        if (_installingUpdate || _restarting || _allowClose || Application.Current is not App app) return;
+        if (_appLocked || _installingUpdate || _restarting || _allowClose || Application.Current is not App app) return;
         try { AccountStore.Current.SelectForNextLaunch(selected); }
         catch (Exception ex)
         {
@@ -1405,7 +1427,7 @@ public partial class MainWindow : Window
 
     private async Task LogoutAsync()
     {
-        if (!_webViewReady || Browser.CoreWebView2 is null) return;
+        if (_appLocked || !_webViewReady || Browser.CoreWebView2 is null) return;
 
         var confirmed = MessageBox.Show(
             Text(
@@ -1414,8 +1436,9 @@ public partial class MainWindow : Window
             "OnlyDM",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
-        if (confirmed != MessageBoxResult.Yes) return;
+        if (_appLocked || confirmed != MessageBoxResult.Yes) return;
 
+        RemoveAccountWatcher(AccountStore.Current.SelectedId);
         foreach (var chat in new List<ChatWindow>(_chatWindows.Values)) chat.ForceClose();
         _chatWindows.Clear();
 
@@ -1426,6 +1449,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             App.Log("logout", ex);
+            RefreshAccountWatchers();
             MessageBox.Show(Text("로그아웃하지 못했습니다.", "Could not log out."), "OnlyDM", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
@@ -1502,12 +1526,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        var desired = AccountStore.Current.InactiveNotificationIds.ToHashSet();
+        var accounts = AccountStore.Current;
+        var desired = accounts.InactiveNotificationIds.ToHashSet();
+        // Keep the signed-in inbox monitor independent of the shell's visibility.
+        if (!_authenticationVisible && !_identityResetting) desired.Add(accounts.SelectedId);
         foreach (var id in _accountWatchers.Keys.Where(id => !desired.Contains(id)).ToArray())
-        {
-            _accountWatchers[id].Dispose();
-            _accountWatchers.Remove(id);
-        }
+            RemoveAccountWatcher(id);
 
         var now = Environment.TickCount64;
         foreach (var id in desired)
@@ -1518,7 +1542,7 @@ public partial class MainWindow : Window
                 previous.Dispose();
             }
             var script = WebViewScripts.BuildInboxScript(
-                AppTheme.GetPalette(_settings.Theme, _settings.CustomAppColors), _settings.Language, 0.25, notificationsOnly: true);
+                AppTheme.GetPalette(_settings.Theme, _settings.CustomAppColors), _settings.Language, WebViewScripts.InboxZoomFactor, notificationsOnly: true);
             var watcher = new AccountInboxWatcher(script, (title, payload) => HandleAccountNotification(id, title, payload));
             _accountWatchers[id] = watcher;
             _ = StartAccountWatcherAsync(id, watcher);
@@ -1545,11 +1569,22 @@ public partial class MainWindow : Window
         _accountWatchers.Clear();
     }
 
+    private void RemoveAccountWatcher(Guid id)
+    {
+        if (_accountWatchers.Remove(id, out var watcher)) watcher.Dispose();
+    }
+
     private void HandleAccountNotification(Guid id, string title, JsonElement payload)
     {
-        if (!_settings.NotificationsEnabled || _restarting || _allowClose
-            || !AccountStore.Current.InactiveNotificationIds.Contains(id)) return;
+        if (!_settings.NotificationsEnabled || _restarting || _allowClose) return;
         var accounts = AccountStore.Current;
+        if (id == accounts.SelectedId)
+        {
+            if (!_authenticationVisible && !_identityResetting && !_instagramProfilePanelOpen)
+                HandleThreadNotification(payload);
+            return;
+        }
+        if (!accounts.InactiveNotificationIds.Contains(id)) return;
         var number = accounts.AccountIds.ToList().IndexOf(id) + 1;
         var label = accounts.HandleFor(id) is string handle ? $"@{handle}" : Text($"계정 {number}", $"Account {number}");
         _trayIconService.ShowNotification(TrimNotificationText($"{label} · {title}"), NotificationBody(payload),
@@ -1626,7 +1661,7 @@ public partial class MainWindow : Window
 
     private async void UpdateButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_installingUpdate || _availableUpdate is not { } update) return;
+        if (_appLocked || _installingUpdate || _availableUpdate is not { } update) return;
         _installingUpdate = true;
         UpdateUpdateButton();
         var inputState = CaptureUpdateInputState();
@@ -1709,6 +1744,7 @@ public partial class MainWindow : Window
     private void ApplyLanguage()
     {
         WpfLanguage.Apply(this, _settings.Language);
+        ApplyAppLockLanguage();
         MinimizeButton.ToolTip = Text("최소화", "Minimize");
         CloseButton.ToolTip = Text("닫기", "Close");
         ClearSearchButton.ToolTip = Text("검색 지우기", "Clear search");
@@ -1752,6 +1788,10 @@ public partial class MainWindow : Window
         Resources["ShellTextBrush"] = text;
         Resources["ShellHoverBrush"] = AppTheme.Brush(palette.Border);
         Resources["ShellAccentBrush"] = accent;
+        Resources["LockSurfaceBrush"] = AppTheme.Brush(palette.Surface);
+        Resources["LockFieldBrush"] = surfaceAlt;
+        Resources["LockMutedBrush"] = muted;
+        Resources["LockAccentTextBrush"] = AppTheme.Brush(palette.AccentText);
         foreach (var chrome in new[] { AppTitleBar, RailBorder })
         {
             chrome.Resources["ShellTextBrush"] = AppTheme.Brush(palette.ChromeText);
@@ -1828,6 +1868,7 @@ public partial class MainWindow : Window
         _instagramLanguageChecked = false;
         _languageSwitchAttempts = 0;
         _authenticationVisible = true;
+        RefreshAccountWatchers();
         _inboxProjected = false;
         _inboxCountKnown = false;
         ShowChatView();
@@ -1847,6 +1888,7 @@ public partial class MainWindow : Window
             ShowAuthentication();
             return;
         }
+        var becameReady = !_inboxProjected || _authenticationVisible;
         _authenticationVisible = false;
         SearchBox.IsEnabled = true;
         NewChatButton.IsEnabled = true;
@@ -1856,6 +1898,7 @@ public partial class MainWindow : Window
         Browser.Visibility = Visibility.Visible;
         Browser.IsHitTestVisible = true;
         InboxLoadingPanel.Visibility = Visibility.Collapsed;
+        if (becameReady) RefreshAccountWatchers();
     }
 
     private void NavigateToInbox(bool force = false)
@@ -1873,6 +1916,7 @@ public partial class MainWindow : Window
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
+        FocusLockPin();
     }
 
     public void RequestExit()

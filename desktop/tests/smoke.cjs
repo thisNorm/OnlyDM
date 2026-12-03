@@ -459,9 +459,10 @@ async function smoke() {
   if (process.platform === 'darwin') app.focus({ steal: true });
   window.focus();
   contents.focus();
-  await contents.capturePage(); // Wait for the authenticated renderer's first painted frame.
+  // Wait for the visible renderer to paint without reading pixels from the CI display.
   await waitFor('the inbox view is focused before keyboard input', () =>
     window.isFocused() && contents.isFocused() && contents.executeJavaScript('document.hasFocus()'));
+  await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await contents.executeJavaScript(`document.querySelector('${allChip}').focus()`);
   const focused = selector => contents.executeJavaScript(`document.activeElement?.matches('${selector}')`);
   assert.equal(await focused(allChip), true, 'the All filter accepts keyboard focus');

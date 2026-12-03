@@ -131,6 +131,46 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 }
 input::placeholder { color: var(--muted); }
 main { padding: 42px 18px; text-align: center; color: var(--muted); }
+body[data-pane="locked"] > :is(nav, header, main:not(#lock-panel)) { display: none; }
+#lock-panel {
+  min-height: calc(100vh - var(--titlebar-height));
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: start;
+  color: var(--text);
+}
+#unlock-form { width: min(100%, 260px); }
+#lock-heading { margin-bottom: 12px; font-size: 22px; white-space: normal; }
+.pin-form, #pin-confirm-field { display: grid; gap: 6px; }
+.pin-form input, .pin-form button, #pin-settings-toggle {
+  min-height: 36px;
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+#unlock-form :is(input, button) { min-height: 48px; font-size: 1rem; }
+.pin-form input[type="password"] { width: 100%; letter-spacing: .2em; }
+.pin-form input[aria-invalid="true"] { border-color: var(--pin-error, #a5261a); }
+:root.dark { --pin-error: #ffb4a9; }
+.pin-form button:not(:disabled), #pin-settings-toggle:not(:disabled) { cursor: pointer; }
+.pin-form button:disabled { opacity: .6; }
+.pin-form button { background: var(--secondary); font-weight: 600; }
+#unlock-form button { background: var(--text); color: var(--surface); border-color: var(--text); }
+#lock-panel :focus-visible, #lock-settings :focus-visible { outline-color: var(--text); }
+.pin-status { margin: 0; min-height: 1.4em; line-height: 1.4; font-size: 13px; }
+#lock-settings { margin-top: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.pin-settings-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.pin-settings-row h3 { margin: 0; font-size: inherit; }
+.pin-settings-row p { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+#pin-settings-toggle { flex-shrink: 0; }
+#pin-settings-form { margin-top: 12px; }
+#pin-length-choice { margin: 0 0 6px; padding: 0; border: 0; }
+#pin-length-choice label { display: inline-flex; min-height: 36px; align-items: center; gap: 6px; margin-inline-end: 12px; }
+#pin-length-choice input { min-height: auto; margin: 0; accent-color: #4257c9; }
 #settings-dialog {
   width: min(330px, calc(100% - 32px));
   max-height: calc(100% - 32px);
@@ -198,7 +238,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .settings-header h2 { margin: 0; font-size: 16px; }
 .settings-header { position: sticky; top: -16px; z-index: 1; margin: -16px -16px 0; padding: 12px 16px; background: var(--surface); }
 .settings-row { margin-top: 12px; padding: 13px 12px; background: var(--secondary); border-radius: 8px; cursor: pointer; }
-#work-mode-description { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+#work-mode-description, #notification-preview-help { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .switch {
   appearance: none;
   flex: 0 0 38px;

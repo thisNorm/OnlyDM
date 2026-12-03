@@ -19,6 +19,12 @@ const workMode = document.querySelector('#work-mode');
 const workModeLabel = document.querySelector('#work-mode-label');
 const workModeDescription = document.querySelector('#work-mode-description');
 const settingsError = document.querySelector('#settings-error');
+const lockPanel = document.querySelector('#lock-panel');
+const pinSettingsToggle = document.querySelector('#pin-settings-toggle');
+const confirmPinField = document.querySelector('#pin-confirm-field');
+const pinLengthChoice = document.querySelector('#pin-length-choice');
+const fourDigitPin = document.querySelector('#pin-length-four');
+const sixDigitPin = document.querySelector('#pin-length-six');
 const chatTheme = document.querySelector('#chat-theme');
 const chatCustomColors = document.querySelector('#chat-custom-colors');
 const chatPreview = document.querySelector('#chat-preview');
@@ -85,6 +91,8 @@ const previewTextColor = colorsApi.textOn;
 
 function labelsFor(state, lang) {
   const text = (ko, en) => lang === 'ko' ? ko : en;
+  const startInTray = state.platform === 'darwin'
+    ? text('메뉴 막대에서 시작', 'Start in menu bar') : text('트레이에서 시작', 'Start in tray');
   return {
     back: text('목록으로', 'Back to chats'), retry: text('새로고침', 'Reload'),
     search: text('대화 검색', 'Search chats'), searchFriends: text('친구 검색', 'Search friends'),
@@ -99,11 +107,34 @@ function labelsFor(state, lang) {
     selectionLimit: text('최대 {count}명까지 선택할 수 있습니다.', 'You can select up to {count} people.'),
     confirm: text('확인', 'Confirm'), cancel: text('취소', 'Cancel'), creatingChat: text('만드는 중…', 'Creating…'),
     language: text('언어', 'Language'), systemLanguage: text('시스템 기본값', 'System default'),
-    notificationsEnabled: text('알림', 'Notifications'), notificationPreviewEnabled: text('알림 미리보기', 'Notification previews'),
-    startInTray: state.platform === 'darwin' ? text('메뉴 막대에서 시작', 'Start in menu bar') : text('트레이에서 시작', 'Start in tray'),
+    notificationsEnabled: text('알림', 'Notifications'), notificationPreviewEnabled: text('메시지 내용 표시', 'Show message text'),
+    notificationPreviewHelp: text('끄면 보낸 사람이나 대화방 이름과 새 메시지 안내가 표시됩니다.',
+      'When off, the notification shows the sender or chat name with a generic message.'),
+    startInTray,
     autoStart: text('로그인할 때 자동 실행', 'Start at login'),
     logout: text('로그아웃', 'Log out'), update: text('업데이트', 'Update'),
     updatePreparing: text('업데이트를 준비하는 중입니다.', 'Preparing update.'),
+    lock: {
+      title: text('OnlyDM이 잠겨 있습니다', 'OnlyDM is locked'),
+      heading: text('앱 잠금', 'App lock'),
+      setupHelp: text('PIN을 설정하면 앱을 시작할 때마다 잠깁니다.', 'Set a PIN to lock OnlyDM at startup.'),
+      enabledHelp: text(`‘${startInTray}’을 켜도 앱을 새로 실행하면 PIN 화면이 열립니다. {shortcut}로 지금 잠글 수 있습니다.`,
+        `The PIN screen opens at startup even with “${startInTray}” enabled. Press {shortcut} to lock now.`)
+        .replace('{shortcut}', state.platform === 'darwin' ? '⌘L' : 'Ctrl+L'),
+      create: text('PIN 설정', 'Set PIN'),
+      disable: text('잠금 끄기', 'Turn off lock'),
+      unlock: text('잠금 해제', 'Unlock'),
+      length: text('PIN 길이', 'PIN length'),
+      digits: text('{length}자리', '{length} digits'),
+      pin: text('{length}자리 PIN', '{length}-digit PIN'),
+      currentPin: text('현재 {length}자리 PIN', 'Current {length}-digit PIN'),
+      confirmPin: text('PIN 다시 입력', 'Confirm PIN'),
+      format: text('0~9 숫자 {length}자리를 입력해 주세요.', 'Enter exactly {length} digits (0–9).'),
+      mismatch: text('PIN이 일치하지 않습니다.', 'The PINs do not match.'),
+      incorrect: text('PIN이 올바르지 않습니다.', 'Incorrect PIN.'),
+      wait: text('시도 횟수를 초과했습니다. {seconds}초 후 다시 시도해 주세요.', 'Too many attempts. Try again in {seconds} seconds.'),
+      unavailable: text('PIN을 확인하거나 저장하지 못했습니다.', 'Could not verify or save the PIN.'),
+    },
     ...state.labels,
   };
 }
@@ -124,6 +155,157 @@ function syncModal(dialog, open) {
 function closeDialog(dialog) {
   if (dialog === newChatDialog) window.onlydm.newChat(false);
   else window.onlydm.settings(false);
+}
+
+function pinForm(selector, getAction) {
+  const form = document.querySelector(selector);
+  const input = form.elements.pin;
+  const confirmation = form.elements.confirmation;
+  const fields = [input, confirmation].filter(Boolean);
+  const button = form.querySelector('button[type="submit"]');
+  const status = form.querySelector('.pin-status');
+  let pending = false;
+  let retryAt = 0;
+  let length = 6;
+  let timer;
+  let revision = 0;
+  const syncButton = () => { button.disabled = pending || retryAt > 0; };
+
+  function clearError() {
+    for (const field of fields) {
+      field.setAttribute('aria-invalid', 'false');
+      field.removeAttribute('aria-describedby');
+    }
+    if (!retryAt) status.textContent = '';
+  }
+
+  function error(field, message) {
+    clearError();
+    status.textContent = message;
+    if (field) {
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', status.id);
+      field.focus();
+    }
+  }
+
+  function cooldown(next) {
+    const remaining = Math.max(0, next - Date.now());
+    next = remaining ? next : 0;
+    if (next === retryAt) return;
+    clearTimeout(timer);
+    retryAt = next;
+    if (remaining) {
+      error(null, labels.lock.wait.replace('{seconds}', Math.ceil(remaining / 1000)));
+      timer = setTimeout(() => cooldown(0), remaining);
+    } else clearError();
+    syncButton();
+  }
+
+  function reset() {
+    revision++;
+    pending = false;
+    cooldown(0);
+    for (const field of fields) field.value = '';
+    clearError();
+    syncButton();
+  }
+
+  for (const field of fields) field.addEventListener('input', clearError);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (pending || retryAt || form.hidden) return;
+    const action = getAction();
+    const invalid = fields.find(field => !field.disabled && !field.validity.valid);
+    if (invalid) { error(invalid, pinText('format', length)); return; }
+    if (action === 'create' && input.value !== confirmation.value) { error(confirmation, labels.lock.mismatch); return; }
+    const submitted = revision;
+    clearError();
+    pending = true;
+    syncButton();
+    let result;
+    try { result = await window.onlydm.submitPin(action, input.value, confirmation?.value); }
+    catch { result = 'unavailable'; }
+    if (submitted !== revision) return;
+    pending = false;
+    syncButton();
+    for (const field of fields) field.value = '';
+    if (result === 'incorrect' || result === 'format' || result === 'mismatch') error(input, pinText(result, length));
+    else if (result !== 'ok' && result !== 'wait') error(null, labels.lock.unavailable);
+  });
+  return { form, input, button, cooldown, reset, setLength(next) {
+    length = next;
+    for (const field of fields) field.pattern = '[0-9]{' + length + '}';
+  } };
+}
+
+const unlockPin = pinForm('#unlock-form', () => 'unlock');
+const settingsPin = pinForm('#pin-settings-form', () => shellState.appLockEnabled ? 'disable' : 'create');
+
+function pinText(label, length) { return labels.lock[label].replace('{length}', length); }
+
+function renderSettingsPinLength() {
+  const enabled = !!shellState.appLockEnabled;
+  const length = enabled ? shellState.pinLength || 6 : fourDigitPin.checked ? 4 : 6;
+  settingsPin.setLength(length);
+  document.querySelector('#settings-pin-label').textContent = pinText(enabled ? 'currentPin' : 'pin', length);
+}
+
+function showPinSettings(open) {
+  settingsPin.form.hidden = !open;
+  pinSettingsToggle.setAttribute('aria-expanded', String(open));
+  pinSettingsToggle.textContent = open ? labels.cancel : labels.lock[shellState.appLockEnabled ? 'disable' : 'create'];
+  if (open) settingsPin.cooldown(shellState.lockRetryAt || 0);
+  else {
+    sixDigitPin.checked = true;
+    fourDigitPin.checked = false;
+    settingsPin.reset();
+  }
+  renderSettingsPinLength();
+}
+
+pinSettingsToggle.addEventListener('click', () => {
+  showPinSettings(settingsPin.form.hidden);
+  if (!settingsPin.form.hidden) settingsPin.input.focus();
+});
+pinLengthChoice.addEventListener('change', () => {
+  settingsPin.reset();
+  renderSettingsPinLength();
+});
+
+function renderAppLock(state, previous) {
+  const hasUnlock = state.locked && Number.isSafeInteger(state.lockCycle);
+  const enabled = !!state.appLockEnabled;
+  const action = enabled ? 'disable' : 'create';
+  const length = state.pinLength || 6;
+  lockPanel.hidden = !hasUnlock;
+  document.querySelector('#lock-heading').textContent = labels.lock.title;
+  document.querySelector('#unlock-pin-label').textContent = pinText('pin', length);
+  unlockPin.setLength(length);
+  unlockPin.button.textContent = labels.lock.unlock;
+  if (hasUnlock && state.lockCycle !== previous.lockCycle) {
+    unlockPin.reset();
+    unlockPin.input.focus();
+    // Let the scrubbed shell paint while hidden before main brings it forward.
+    requestAnimationFrame(() => requestAnimationFrame(() => window.onlydm.lockReady(state.lockCycle)));
+  } else if (!hasUnlock && previous.locked) unlockPin.reset();
+  if (hasUnlock) unlockPin.cooldown(state.lockRetryAt || 0);
+
+  document.querySelector('#lock-settings-heading').textContent = labels.lock.heading;
+  document.querySelector('#lock-settings-help').textContent = labels.lock[enabled ? 'enabledHelp' : 'setupHelp'];
+  document.querySelector('#pin-length-label').textContent = labels.lock.length;
+  document.querySelector('#pin-length-six-label').textContent = pinText('digits', 6);
+  document.querySelector('#pin-length-four-label').textContent = pinText('digits', 4);
+  document.querySelector('#confirm-pin-label').textContent = labels.lock.confirmPin;
+  pinLengthChoice.hidden = pinLengthChoice.disabled = enabled;
+  settingsPin.input.autocomplete = enabled ? 'current-password' : 'new-password';
+  settingsPin.form.elements.confirmation.disabled = enabled;
+  confirmPinField.hidden = enabled;
+  settingsPin.button.textContent = labels.lock[action];
+  const changed = previous.appLockEnabled !== state.appLockEnabled;
+  if (!state.settingsOpen || changed) showPinSettings(false);
+  else showPinSettings(!settingsPin.form.hidden);
+  if (state.settingsOpen && changed && previous.settingsOpen) pinSettingsToggle.focus();
 }
 
 function updateFriendSelection() {
@@ -384,6 +566,7 @@ heading.addEventListener('keydown', event => {
 });
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || event.key !== 'Escape'
+    || shellState.locked
     || settingsDialog.open || newChatDialog.open || shellState.settingsOpen || shellState.settingsOverlayOpen || shellState.newChatOpen
     || event.target.closest?.('input,textarea,select,[contenteditable="plaintext-only"]')) return;
   event.preventDefault();
@@ -394,6 +577,7 @@ search.addEventListener('input', () => window.onlydm.search(search.value));
 window.onlydm.onState((state) => {
   const lang = /^ko(?:-|$)/i.test(state.lang || (state.language === 'auto' || !state.language ? navigator.language : state.language)) ? 'ko' : 'en';
   labels = labelsFor(state, lang);
+  const previous = shellState;
   const profileChanged = activeProfileId !== state.activeProfileId;
   const paneChanged = shellState.pane !== state.pane;
   const settingsOverlayClosed = shellState.settingsOverlayOpen && !state.settingsOverlayOpen;
@@ -418,11 +602,11 @@ window.onlydm.onState((state) => {
     : state.updateAvailable ? labels.update + ' · ' + state.updateAvailable.version : labels.update;
   updateButton.setAttribute('aria-label', updateButton.title);
   for (const control of document.querySelectorAll('button,input,select')) {
-    if (control === updateButton) continue;
+    if (control === updateButton || control.closest('.pin-form')) continue;
     if (state.updating) control.disabled = true;
     else if (control !== chatApply) control.disabled = false;
   }
-  document.body.dataset.pane = state.pane;
+  document.body.dataset.pane = state.locked ? 'locked' : state.pane;
   document.body.dataset.platform = state.platform;
   back.hidden = state.pane !== 'chat';
   back.setAttribute('aria-label', labels.back);
@@ -464,6 +648,7 @@ window.onlydm.onState((state) => {
     input.setAttribute('aria-label', labels[key]);
     if (key === 'notificationPreviewEnabled') input.disabled = !!state.updating || state.notificationsEnabled === false;
   }
+  document.querySelector('#notification-preview-help').textContent = labels.notificationPreviewHelp;
   autoStart.checked = !!state.autoStart;
   document.querySelector('#auto-start-label').textContent = labels.autoStart;
   autoStart.setAttribute('aria-label', labels.autoStart);
@@ -543,4 +728,5 @@ window.onlydm.onState((state) => {
   hint.hidden = !state.hint;
   status.textContent = state.status || '';
   if (settingsOverlayClosed && listPane) settings.focus();
+  renderAppLock(state, previous);
 });

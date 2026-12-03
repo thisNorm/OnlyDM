@@ -14,7 +14,7 @@ const turn = () => new Promise(setImmediate);
 // Electron's native event boundary is unavailable to Node's test runner.
 // Execute the production entry point with controllable native events instead.
 function host(platform, { locked = true, pending = false, fail = false, maintenanceAccepted = true, argv = [],
-  hasTray = false, hideAtStartup = false, language = 'auto', systemLocale = 'en-US' } = {}) {
+  hasTray = false, hideAtStartup = false, language = 'auto', systemLocale = 'en-US', canShow = () => true } = {}) {
   const app = new EventEmitter();
   const windows = [];
   const menus = [];
@@ -79,7 +79,14 @@ function host(platform, { locked = true, pending = false, fail = false, maintena
     window.once('closed', () => { disposals++; });
     windows.push(window);
     if (hideAtStartup) window.hide();
-    return { window, hasTray, hideAtStartup, confirmCloseForMaintenance: async () => maintenanceAccepted };
+    return { window, hasTray, hideAtStartup, confirmCloseForMaintenance: async () => maintenanceAccepted,
+      show() {
+        if (!canShow()) return;
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+      },
+    };
   }
 
   const electron = {
@@ -117,6 +124,25 @@ function host(platform, { locked = true, pending = false, fail = false, maintena
     get quits() { return quits; },
   };
 }
+
+test('Dock activation and a second instance use the lock-aware show path without a tray', async () => {
+  let canShow = false;
+  const h = host('darwin', { hasTray: false, hideAtStartup: true, canShow: () => canShow });
+  h.ready();
+  await turn();
+  const [window] = h.windows;
+  for (const event of ['activate', 'second-instance']) {
+    h.app.emit(event);
+    await turn();
+    assert.equal(window.isVisible(), false, event);
+    assert.equal(window.focuses, 0, event);
+  }
+  canShow = true;
+  h.app.emit('activate');
+  await turn();
+  assert.equal(window.isVisible(), true);
+  assert.equal(h.creations, 1);
+});
 
 test('CLI maintenance stop quits on both platforms only after draft confirmation accepts', async () => {
   for (const platform of ['linux', 'darwin']) for (const maintenanceAccepted of [true, false]) {

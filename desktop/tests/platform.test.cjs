@@ -9,6 +9,8 @@ const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
 const vm = require('node:vm');
+const { openAppLock } = require('../src/app-lock.cjs');
+const { openSettings } = require('../src/settings.cjs');
 
 const engine = 'AppleWebKit/537.36 (KHTML, like Gecko)';
 const browser = 'Chrome/154.0.8113.42 Safari/537.36';
@@ -63,7 +65,7 @@ test('Ubuntu retains its installed pixmap and development source icon paths', ()
   assert.ok(existsSync(development), 'the shared development PNG exists');
 });
 
-function appHost(t, platform) {
+function appHost(t, platform, { tray = false } = {}) {
   const root = fs.mkdtempSync(path.join(tmpdir(), 'onlydm-platform-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'profiles.json'), JSON.stringify({
@@ -74,6 +76,7 @@ function appHost(t, platform) {
     + ' onlydm-linux/0.1.0-beta.7 Chrome/154.0.8113.42 Electron/45.3.1 Safari/537.36';
   const sessions = new Map();
   const views = [];
+  const notificationOperations = [];
   const ipcMain = new EventEmitter();
   const windows = [];
 
@@ -84,13 +87,20 @@ function appHost(t, platform) {
       this.userAgent = instagram?.getUserAgent();
       this.href = '';
       this.destroyed = false;
+      this.mainFrame = {};
+      this.invocations = new Map();
+      this.ipc = { handle: (channel, handler) => {
+        assert.ok(!this.invocations.has(channel), 'duplicate handler in one WebContents');
+        this.invocations.set(channel, handler);
+      } };
     }
     isDestroyed() { return this.destroyed; }
-    close() { this.destroyed = true; this.emit('destroyed'); }
+    close() { this.destroyed = true; this.invocations.clear(); this.emit('destroyed'); }
     setWindowOpenHandler() {}
     getURL() { return this.href; }
     async loadURL(href) { this.href = href; }
     send() {}
+    focus() {}
   }
   class View {
     constructor({ webPreferences }) {
@@ -111,7 +121,7 @@ function appHost(t, platform) {
       this.children = [];
       this.contentView = {
         addChildView: view => this.children.push(view),
-        removeChildView: view => this.children.splice(this.children.indexOf(view), 1),
+        removeChildView: view => { if (this.children.includes(view)) this.children.splice(this.children.indexOf(view), 1); },
       };
       this.menuRemoved = false;
       windows.push(this);
@@ -120,18 +130,26 @@ function appHost(t, platform) {
     getContentBounds() { return { width: 390, height: 720 }; }
     async loadFile() {}
     show() { this.visible = true; }
+    hide() { this.visible = false; }
     showInactive() { this.show(); }
+    focus() {}
     isVisible() { return this.visible === true; }
+    isMinimized() { return false; }
     setBackgroundColor() {}
+    setTitle() {}
     setTitleBarOverlay() {}
     isDestroyed() { return this.destroyed === true; }
-    close() { this.destroyed = true; this.emit('closed'); }
+    close() { this.destroyed = true; this.webContents.close(); this.emit('closed'); }
   }
   const electron = {
     app: { getLocale: () => 'en', getPath: () => root, getVersion: () => '1.1.8', isPackaged: true },
     BrowserWindow: Window,
     WebContentsView: View,
     ipcMain,
+    Notification: {
+      removeAll: () => notificationOperations.push('all'),
+      removeGroup: group => notificationOperations.push(group),
+    },
     nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false }),
     session: {
       fromPartition(partition) {
@@ -150,11 +168,22 @@ function appHost(t, platform) {
       },
     },
   };
+  if (tray) {
+    const image = { isEmpty: () => false, resize: () => image, setTemplateImage() {} };
+    electron.nativeImage = { createFromPath: () => image };
+    electron.Menu = { buildFromTemplate: items => items };
+    electron.Tray = class extends EventEmitter {
+      isDestroyed() { return this.destroyed === true; }
+      setToolTip() {}
+      setContextMenu() {}
+      destroy() { this.destroyed = true; }
+    };
+  }
   function load(filename) {
     const realRequire = createRequire(filename);
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-      module, __dirname: path.dirname(filename), process: { platform },
+      module, __dirname: path.dirname(filename), process: { platform, resourcesPath: root },
       setTimeout, clearTimeout, clearInterval, queueMicrotask, URL, console,
       require(id) {
         if (id === 'electron') return electron;
@@ -172,8 +201,77 @@ function appHost(t, platform) {
     }, { filename });
     return module.exports;
   }
-  return { ...load(path.join(__dirname, '../src/app.cjs')), views, sessions, ipcMain, windows, originalUA };
+  return { ...load(path.join(__dirname, '../src/app.cjs')), root, views, sessions, ipcMain, windows, originalUA,
+    notificationOperations };
 }
+
+for (const platform of ['darwin', 'linux', 'win32']) {
+  test(platform + ' starts in tray only when there is no configured PIN', async t => {
+    const h = appHost(t, platform, { tray: true });
+    assert.equal(openSettings(h.root).setPreference('startInTray', true), true);
+    const withoutPin = await h.createOnlyDM();
+    try {
+      assert.equal(withoutPin.hasTray, true);
+      assert.equal(withoutPin.hideAtStartup, true);
+      assert.equal(withoutPin.window.isVisible(), false);
+    } finally {
+      withoutPin.window.close();
+    }
+
+    assert.equal(await openAppLock(h.root).submit('create', '0123', '0123'), 'ok');
+    const controller = await h.createOnlyDM();
+    const { window } = controller;
+    t.after(() => window.close());
+    assert.equal(controller.hasTray, true);
+    assert.equal(window.isVisible(), false, 'wait for the PIN screen to paint');
+    assert.deepEqual(window.children, []);
+    const sender = window.webContents;
+    h.ipcMain.emit('onlydm:lock-ready', { sender, senderFrame: sender.mainFrame }, 0);
+    assert.equal(window.isVisible(), true, 'a cold start must show the PIN screen without tray activation');
+    assert.equal(controller.hideAtStartup, false);
+    assert.deepEqual(window.children, [], 'keep the inbox detached until unlock');
+  });
+}
+
+test('macOS without a tray gates startup, main-frame PIN IPC and Cmd+L', async t => {
+  const h = appHost(t, 'darwin');
+  assert.equal(openSettings(h.root).setPreference('startInTray', true), true);
+  assert.equal(await openAppLock(h.root).submit('create', '0123', '0123'), 'ok');
+  const controller = await h.createOnlyDM();
+  const { window, inbox } = controller;
+  t.after(() => window.close());
+  assert.equal(controller.hasTray, false);
+  const from = sender => ({ sender, senderFrame: sender.mainFrame });
+  const shell = from(window.webContents);
+  const guest = from(inbox.webContents);
+  const submit = window.webContents.invocations.get('onlydm:submit-pin');
+  assert.equal(inbox.webContents.invocations.has('onlydm:submit-pin'), false);
+  h.ipcMain.emit('onlydm:lock-ready', guest, 0);
+  assert.equal(window.isVisible(), false, 'a guest cannot reveal the shell');
+  assert.deepEqual(window.children, []);
+  assert.equal(await submit(shell, 'unlock', '0123'), 'denied', 'wait for the local PIN screen');
+  h.ipcMain.emit('onlydm:lock-ready', shell, 0);
+  assert.equal(window.isVisible(), true);
+  assert.equal(await submit(guest, 'unlock', '0123'), 'denied');
+  assert.equal(await submit({ sender: shell.sender, senderFrame: {} }, 'unlock', '0123'), 'denied');
+  assert.equal(await submit(shell, 'unlock', '0123'), 'ok');
+  assert.deepEqual(window.children, [inbox]);
+  assert.deepEqual(h.notificationOperations, ['all', 'onlydm-app-lock']);
+
+  let intercepted = 0;
+  const event = { preventDefault() { intercepted++; } };
+  window.webContents.emit('before-input-event', event, { type: 'keyDown', key: 'L', control: true });
+  assert.equal(intercepted, 0);
+  inbox.webContents.emit('before-input-event', event, { type: 'keyDown', key: 'L', meta: true });
+  assert.equal(intercepted, 1);
+  assert.equal(window.isVisible(), false);
+  assert.deepEqual(window.children, []);
+  h.ipcMain.emit('onlydm:lock-ready', shell, 0);
+  assert.equal(window.isVisible(), false, 'a stale paint event cannot reveal the window');
+  h.ipcMain.emit('onlydm:lock-ready', shell, 1);
+  assert.equal(window.isVisible(), true);
+  assert.deepEqual(h.notificationOperations, ['all', 'onlydm-app-lock', 'all']);
+});
 
 test('macOS foreground and background views share the normalized session UA before loading', async t => {
   const h = appHost(t, 'darwin');
@@ -206,5 +304,6 @@ test('Ubuntu foreground/background UA and icon stay unchanged and direct fixture
   controller.window.close();
   assert.ok(h.views.every(view => view.webContents.isDestroyed()));
   assert.deepEqual(h.ipcMain.eventNames(), []);
+  assert.equal(controller.window.webContents.invocations.size, 0);
   for (const instagram of h.sessions.values()) assert.equal(instagram.listenerCount('will-download'), 0);
 });

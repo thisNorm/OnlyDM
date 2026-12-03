@@ -25,6 +25,8 @@ public sealed class TrayIconService : IDisposable
     private readonly Icon _icon;
     private readonly ToolStripMenuItem _openItem;
     private readonly ToolStripMenuItem _settingsItem;
+    private readonly ToolStripMenuItem _lockItem;
+    private readonly Action _openAction;
     private readonly ToolStripMenuItem _themeMenu;
     private readonly ToolStripMenuItem _exitItem;
     private readonly ToolStripMenuItem _lightThemeItem;
@@ -52,11 +54,14 @@ public sealed class TrayIconService : IDisposable
     private bool _updatingMenu;
     private bool _disposed;
     private bool _workModeEnabled;
+    private bool _appLocked;
     private AppLanguage _language = AppLanguage.Auto;
 
-    public TrayIconService(Action openAction, Action settingsAction, Action exitAction)
+    public TrayIconService(Action openAction, Action settingsAction, Action lockAction, Action exitAction)
     {
         ArgumentNullException.ThrowIfNull(openAction);
+        ArgumentNullException.ThrowIfNull(lockAction);
+        _openAction = openAction;
         ArgumentNullException.ThrowIfNull(settingsAction);
         ArgumentNullException.ThrowIfNull(exitAction);
 
@@ -122,6 +127,9 @@ public sealed class TrayIconService : IDisposable
 
         _menu.Items.Add(_openItem);
         _menu.Items.Add(_settingsItem);
+        _lockItem = new ToolStripMenuItem("잠그기") { Visible = false };
+        _lockItem.Click += (_, _) => lockAction();
+        _menu.Items.Add(_lockItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_notificationsItem);
         _menu.Items.Add(_workModeItem);
@@ -132,7 +140,7 @@ public sealed class TrayIconService : IDisposable
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_exitItem);
 
-        foreach (var item in new[] { _openItem, _settingsItem, _notificationsItem, _workModeItem,
+        foreach (var item in new[] { _openItem, _settingsItem, _lockItem, _notificationsItem, _workModeItem,
                      _notificationPreviewItem, _themeMenu, _autoStartItem, _exitItem, _lightThemeItem, _darkThemeItem, _customThemeItem })
             item.Padding = new Padding(9, 5, 12, 5);
 
@@ -195,9 +203,48 @@ public sealed class TrayIconService : IDisposable
     {
         _unreadCount = unread;
         // NotifyIcon.Text is capped at 63 characters by the shell.
-        _notifyIcon.Text = unread > 0
+        _notifyIcon.Text = !_appLocked && unread > 0
             ? Text($"OnlyDM - 읽지 않은 대화 {unread}개", $"OnlyDM - {unread} unread")
             : "OnlyDM";
+    }
+
+    internal void SetAppLockState(bool configured, bool locked)
+    {
+        _lockItem.Visible = configured;
+        _settingsItem.Enabled = !locked;
+        if (locked != _appLocked)
+        {
+            _appLocked = locked;
+            if (locked)
+            {
+                for (var remaining = _pendingNotifications.Count; remaining > 0; remaining--)
+                {
+                    var notification = _pendingNotifications.Dequeue();
+                    _pendingNotifications.Enqueue((string.Empty, string.Empty, _openAction, notification.WorkMode));
+                }
+            }
+            else
+            {
+                // Alerts queued while locked belong to that locked session.
+                _pendingNotifications.Clear();
+            }
+            DismissActiveNotification();
+        }
+        ApplyLockItemLanguage();
+        UpdateUnreadCount(_unreadCount);
+    }
+
+    private void DismissActiveNotification()
+    {
+        _notificationCancellationVersion++;
+        if (_activeNotificationClick is null) return;
+        CompleteNotification(clicked: false, useFallback: true);
+        if (_fallbackIcon is { } activeIcon) activeIcon.Visible = false;
+        else
+        {
+            _notifyIcon.Visible = false;
+            _notifyIcon.Visible = true;
+        }
     }
 
     public void ShowNotification(string title, string body, Action clickAction)
@@ -206,9 +253,9 @@ public sealed class TrayIconService : IDisposable
         ArgumentNullException.ThrowIfNull(clickAction);
 
         _pendingNotifications.Enqueue((
-            _workModeEnabled ? string.Empty : title,
-            _workModeEnabled || !_notificationPreviewEnabled ? string.Empty : body,
-            clickAction,
+            _appLocked || _workModeEnabled ? string.Empty : title,
+            _appLocked || _workModeEnabled || !_notificationPreviewEnabled ? string.Empty : body,
+            _appLocked ? _openAction : clickAction,
             _workModeEnabled));
         ScheduleNextNotification();
     }
@@ -326,6 +373,7 @@ public sealed class TrayIconService : IDisposable
     {
         _openItem.Text = Text("OnlyDM 열기", "Open OnlyDM");
         _settingsItem.Text = Text("설정", "Settings");
+        ApplyLockItemLanguage();
         _themeMenu.Text = Text("테마", "Theme");
         _lightThemeItem.Text = Text("라이트", "Light");
         _darkThemeItem.Text = Text("다크", "Dark");
@@ -336,6 +384,9 @@ public sealed class TrayIconService : IDisposable
         _workModeItem.Text = Text("열일 모드", "Work mode");
         _exitItem.Text = Text("종료", "Exit");
     }
+
+    private void ApplyLockItemLanguage() =>
+        _lockItem.Text = _appLocked ? Text("잠금 해제", "Unlock OnlyDM") : Text("잠그기", "Lock OnlyDM");
 
     private void ApplyTheme(ThemeKind theme, AppColors? colors)
     {
