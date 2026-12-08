@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 using System.Windows.Threading;
+using Microsoft.Win32;
+using Windows.UI.Notifications;
 using WpfApplication = System.Windows.Application;
 
 namespace OnlyDM;
@@ -217,6 +220,9 @@ public sealed class TrayIconService : IDisposable
             _appLocked = locked;
             if (locked)
             {
+                // A toast from before the lock would keep showing its message in
+                // Notification Center while OnlyDM is locked.
+                ClearToastHistory();
                 for (var remaining = _pendingNotifications.Count; remaining > 0; remaining--)
                 {
                     var notification = _pendingNotifications.Dequeue();
@@ -283,6 +289,27 @@ public sealed class TrayIconService : IDisposable
         if (_disposed || !_notificationsEnabled || !_pendingNotifications.TryDequeue(out var notification)) return;
 
         var (title, body, click, workMode) = notification;
+        if (_workModeEnabled || workMode)
+        {
+            var notice = WorkModeMessages[Random.Shared.Next(WorkModeMessages.Length)];
+            title = Text("시스템", "System");
+            body = Text(notice.Korean, notice.English);
+        }
+        else if (!_notificationPreviewEnabled || string.IsNullOrWhiteSpace(body))
+        {
+            body = Text("새 메시지가 도착했습니다.", "A new message has arrived.");
+        }
+        if (string.IsNullOrWhiteSpace(title)) title = "OnlyDM";
+
+        // Windows holds a tray balloon back while the PC sees no keyboard or mouse input,
+        // so a DM that arrived while the user was on the phone never reached the desktop.
+        // A toast is not held back, and Windows stacks toasts itself, so no queue wait.
+        if (TryShowToast(title, body, click))
+        {
+            ScheduleNextNotification();
+            return;
+        }
+
         _trayBalloonShown = false;
         _activeNotificationClick = click;
 
@@ -296,20 +323,76 @@ public sealed class TrayIconService : IDisposable
             if (_disposed || cancellationVersion != _notificationCancellationVersion) return;
         }
 
-        if (_workModeEnabled || workMode)
-        {
-            var notice = WorkModeMessages[Random.Shared.Next(WorkModeMessages.Length)];
-            title = Text("시스템", "System");
-            body = Text(notice.Korean, notice.English);
-        }
-        else if (!_notificationPreviewEnabled || string.IsNullOrWhiteSpace(body))
-        {
-            body = Text("새 메시지가 도착했습니다.", "A new message has arrived.");
-        }
-
         _notificationTimeout.Start();
-        (_fallbackIcon ?? _notifyIcon).ShowBalloonTip(
-            5000, string.IsNullOrWhiteSpace(title) ? "OnlyDM" : title, body, ToolTipIcon.None);
+        (_fallbackIcon ?? _notifyIcon).ShowBalloonTip(5000, title, body, ToolTipIcon.None);
+    }
+
+    private const string ToastAppId = "OnlyDM.Desktop";
+    private ToastNotifier? _toastNotifier;
+    private bool _toastUnavailable;
+
+    private bool TryShowToast(string title, string body, Action click)
+    {
+        if (_toastUnavailable) return false;
+        try
+        {
+            _toastNotifier ??= CreateToastNotifier();
+            if (_toastNotifier.Setting != NotificationSetting.Enabled) return false;
+            var content = ToastNotificationManager.GetTemplateContent(ToastTemplateType.ToastText02);
+            var lines = content.GetElementsByTagName("text");
+            // InnerText, never XML built from strings: message text is untrusted.
+            lines[0].InnerText = title;
+            lines[1].InnerText = body;
+            var toast = new ToastNotification(content);
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            var cancellationVersion = _notificationCancellationVersion;
+            // Raised on a thread-pool thread; the click is routed like a balloon click.
+            toast.Activated += (_, _) => dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_disposed) return;
+                // A toast from before a lock or a notifications-off switch only opens OnlyDM.
+                if (_appLocked || cancellationVersion != _notificationCancellationVersion) _openAction();
+                else click();
+            }));
+            _toastNotifier.Show(toast);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _toastUnavailable = true;
+            App.Log("toast", ex);
+            return false;
+        }
+    }
+
+    // An unpackaged app needs an identity before Windows shows its toasts: a per-user
+    // registry entry naming it and giving its icon. The process keeps its default id, so
+    // its taskbar button and icon stay those of the OnlyDM shortcut.
+    private static ToastNotifier CreateToastNotifier()
+    {
+        var iconPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OnlyDM", "toast-icon.png");
+        var info = WpfApplication.GetResourceStream(new Uri("pack://application:,,,/Assets/OnlyDM.png", UriKind.Absolute));
+        if (info?.Stream is { } stream)
+        {
+            // Rewritten each start so a new release's icon replaces the old one.
+            Directory.CreateDirectory(Path.GetDirectoryName(iconPath)!);
+            using (stream)
+            using (var file = File.Create(iconPath)) stream.CopyTo(file);
+        }
+        using (var key = Registry.CurrentUser.CreateSubKey($@"Software\Classes\AppUserModelId\{ToastAppId}"))
+        {
+            key.SetValue("DisplayName", "OnlyDM");
+            if (File.Exists(iconPath)) key.SetValue("IconUri", iconPath);
+        }
+        return ToastNotificationManager.CreateToastNotifier(ToastAppId);
+    }
+
+    private void ClearToastHistory()
+    {
+        if (_toastNotifier is null) return;
+        try { ToastNotificationManager.History.Clear(ToastAppId); }
+        catch (Exception ex) { App.Log("toast-clear", ex); }
     }
 
     private void OnBalloonEnded(object? sender, bool clicked)
