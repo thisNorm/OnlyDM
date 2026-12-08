@@ -390,8 +390,14 @@ public sealed class TrayIconService : IDisposable
 
     private void ClearToastHistory()
     {
-        if (_toastNotifier is null) return;
-        try { ToastNotificationManager.History.Clear(ToastAppId); }
+        // An earlier OnlyDM run may have left toasts before this one made a
+        // notifier, so the registration decides, not _toastNotifier.
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey($@"Software\Classes\AppUserModelId\{ToastAppId}");
+            if (key is null) return;
+            ToastNotificationManager.History.Clear(ToastAppId);
+        }
         catch (Exception ex) { App.Log("toast-clear", ex); }
     }
 
