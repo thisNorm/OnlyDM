@@ -53,4 +53,29 @@ public static class WebViewProfile
         }
         return environment;
     }
+
+    // Background throttling is off for the whole app so the inbox never misses a message,
+    // which also left every hidden page (closed chats, the friends view) rendering at full
+    // speed for as long as OnlyDM ran. A page nobody is looking at sleeps instead:
+    // suspension keeps it in memory, drafts included, and it wakes in place when shown.
+    public static async Task SleepAsync(Microsoft.Web.WebView2.Wpf.WebView2 view, bool sleep)
+    {
+        var core = view.CoreWebView2;
+        if (core is null) return;
+        try
+        {
+            core.MemoryUsageTargetLevel = sleep ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+            if (!sleep)
+            {
+                core.Resume();
+                return;
+            }
+            // Refused while audio plays; the page then simply keeps running.
+            await core.TrySuspendAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or ObjectDisposedException)
+        {
+            // Shown again before the suspend landed, or already closed: nothing to undo.
+        }
+    }
 }

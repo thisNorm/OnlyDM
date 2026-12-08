@@ -80,6 +80,12 @@ public partial class MainWindow : Window
             var now = Environment.TickCount64;
             if (_accountWatchers.Values.Any(watcher => watcher.IsRetryDue(now))) RefreshAccountWatchers();
         };
+        // In the tray the inbox must keep watching, but it need not hold render caches.
+        IsVisibleChanged += (_, _) =>
+        {
+            if (Browser.CoreWebView2 is { } core)
+                core.MemoryUsageTargetLevel = IsVisible ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low;
+        };
         _updateTimer.Tick += async (_, _) => await CheckForUpdatesAsync();
         ApplyTheme();
         ApplyLanguage();
@@ -1003,6 +1009,8 @@ public partial class MainWindow : Window
         UpdateNativeViewLabels();
         FriendsBrowser.Visibility = Visibility.Collapsed;
         FriendsBrowser.IsHitTestVisible = false;
+        // The following list is cached; the profile page behind it has nothing to do.
+        _ = WebViewProfile.SleepAsync(FriendsBrowser, true);
         if (!_inboxProjected) return;
         Browser.Visibility = Visibility.Visible;
         Browser.IsHitTestVisible = true;
@@ -1053,6 +1061,8 @@ public partial class MainWindow : Window
                 FriendsBrowser.ZoomFactor = FriendsScript.ViewZoomFactor;
                 ConfigureFriendsWebView();
             }
+            // It loads while still collapsed, so it has to be woken by hand.
+            await WebViewProfile.SleepAsync(FriendsBrowser, false);
 
             var profileUri = new Uri($"https://www.instagram.com/{_ownProfile}/");
             if (_friendsReady && FriendsBrowser.Source?.AbsoluteUri == profileUri.AbsoluteUri)
