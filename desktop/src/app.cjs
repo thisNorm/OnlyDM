@@ -445,6 +445,8 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
     if (friends) {
       friends.view.setBounds({ x: railWidth, y: headerHeight, width: Math.max(0, width - railWidth), height: Math.max(0, height - headerHeight) });
       friends.view.setVisible(!!show && !overlay && visible === friends);
+      // Once nobody needs the following list, its profile page may slow down like a background tab.
+      friends.contents.setBackgroundThrottling(!(friendsView || newChatOpen));
     }
     if (shownChat) shownChat.view.setVisible(!!show && !overlay);
     for (const remote of chatCache.values()) if (remote !== chat && !remote.window) remote.view.setVisible(false);
@@ -696,6 +698,9 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
   }
 
   function cacheHiddenChat(remote) {
+    // A cached room is out of sight and the inbox raises its notifications, so it may
+    // be throttled like a background tab instead of rendering at full speed until evicted.
+    if (!remote.contents.isDestroyed()) remote.contents.setBackgroundThrottling(true);
     remote.readReported = false;
     remote.hiddenRevision = (remote.hiddenRevision || 0) + 1;
     chatCache.delete(remote.target.id);
@@ -800,6 +805,7 @@ async function createOnlyDM({ notify, openExternal = (href) => shell.openExterna
       },
     });
     chat = remote = cached && !cached.contents.isDestroyed() ? cached : makeRemote('chat', inbox.contents.session, route, title, roomWindow);
+    if (remote === cached) remote.contents.setBackgroundThrottling(false);
     remote.key = key || remote.key || '';
     if (remote.window) {
       chatCache.set(route.id, remote);

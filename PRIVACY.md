@@ -18,6 +18,7 @@ Windows 데이터는 `%LOCALAPPDATA%\OnlyDM`에 있습니다. 추가 계정의 �
 | `friends.json` | 팔로잉 목록 캐시 (아이디·이름·프로필 사진 주소) | DPAPI |
 | `aliases.json` | 직접 지어준 이름 | DPAPI |
 | `error.log` | 오류가 났을 때의 예외 메시지 | 평문 |
+| `toast-icon.png` | Windows 알림에 표시할 OnlyDM 아이콘 | 평문 |
 
 DPAPI는 윈도우가 제공하는 잠금 장치입니다. **지금 로그인한 윈도우 계정에서만 풀립니다.** 파일만 따로 복사해 다른 PC나 다른 계정으로 가져가면 열리지 않습니다.
 
@@ -45,6 +46,8 @@ Ubuntu·macOS에서는 명령어로 실행 상태를 확인하고 정상 종료�
 PIN을 설정하면 이 기기에 PIN 검증값을 저장합니다. macOS·Ubuntu는 `app-lock.json`에 솔트를 적용한 해시를 사용자 전용 파일 권한으로 보관합니다. PIN 원문은 저장하거나 전송하지 않습니다.
 
 잠긴 동안에도 새 DM을 감지하며 알림에는 보낸 사람·대화방 이름·본문이 표시되지 않습니다. 잠금 없이 본문만 가리려면 설정에서 메시지 내용 표시를 끄면 됩니다.
+
+Windows에서는 알림을 Windows 알림으로 띄우므로 알림 센터에 기록이 남습니다. 앱을 잠그면 알림 센터에 남은 OnlyDM 알림을 지웁니다. 알림을 띄우려고 `HKCU\Software\Classes\AppUserModelId\OnlyDM.Desktop`에 앱 이름과 아이콘 경로를 등록하며, `uninstall.ps1`이 이 항목도 지웁니다.
 
 ## 이름 바꾸기
 

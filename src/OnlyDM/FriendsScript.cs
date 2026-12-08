@@ -97,6 +97,7 @@ public static class FriendsScript
       ::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }
       ::-webkit-scrollbar-thumb, ::-webkit-scrollbar-track { background: transparent !important; }
       body > *:not(#${shellId}).onlydm-friends-hidden { visibility: hidden !important; pointer-events: none !important; }
+      body > *:not(#${shellId}).onlydm-friends-hidden, body > *:not(#${shellId}).onlydm-friends-hidden * { animation-play-state: paused !important; }
       #${shellId} { position: fixed; inset: 0; z-index: 2147483647; display: flex; flex-direction: column; background: ${palette.surface}; color: ${palette.text}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow: hidden; }
       #${shellId} * { box-sizing: border-box; }
       #${shellId} .onlydm-scale { width: calc(100% / {{shellZoom}}); height: calc(100% / {{shellZoom}}); transform: scale({{shellZoom}}); transform-origin: 0 0; display: flex; flex-direction: column; overflow: hidden; }

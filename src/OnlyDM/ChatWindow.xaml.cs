@@ -38,6 +38,8 @@ public partial class ChatWindow : Window
         if (!string.IsNullOrWhiteSpace(threadTitle)) SetThreadTitle(threadTitle);
 
         AliasBook.Changed += OnNicknamesChanged;
+        // A closed chat is only hidden; the main inbox raises its notifications, so it sleeps.
+        IsVisibleChanged += (_, _) => _ = WebViewProfile.SleepAsync(ChatBrowser, !IsVisible);
         Closed += (_, _) =>
         {
             AliasBook.Changed -= OnNicknamesChanged;

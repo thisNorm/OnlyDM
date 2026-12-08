@@ -50,6 +50,8 @@ internal sealed class AccountInboxWatcher : IDisposable
         controller.IsVisible = true;
         var core = controller.CoreWebView2;
         core.IsMuted = true;
+        // Never shown: let Chromium trim its caches as it would for a background tab.
+        core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
         core.Settings.AreDevToolsEnabled = false;
         core.Settings.AreDefaultContextMenusEnabled = false;
         core.Settings.AreDefaultScriptDialogsEnabled = false;

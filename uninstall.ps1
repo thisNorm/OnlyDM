@@ -10,6 +10,7 @@ $DataDir = Join-Path $env:LOCALAPPDATA "OnlyDM"
 $CliDir = Join-Path $InstallDir "cli"
 $ShortcutPath = Join-Path ([Environment]::GetFolderPath("Programs")) "OnlyDM.lnk"
 $AutoStartKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$NotificationAppKey = "HKCU:\Software\Classes\AppUserModelId\OnlyDM.Desktop"
 
 function Remove-UserPathEntry([string]$PathToRemove) {
     $current = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -23,6 +24,7 @@ if (Get-Process -Name "OnlyDM" -ErrorAction SilentlyContinue) {
 }
 
 Remove-ItemProperty -Path $AutoStartKey -Name "OnlyDM" -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $NotificationAppKey -Recurse -Force -ErrorAction SilentlyContinue
 Remove-UserPathEntry $CliDir
 
 if (Test-Path -LiteralPath $ShortcutPath) {

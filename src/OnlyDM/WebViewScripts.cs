@@ -1080,6 +1080,8 @@ public static class WebViewScripts
       ::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }
       ::-webkit-scrollbar-thumb, ::-webkit-scrollbar-track { background: transparent !important; }
       body > *:not(#OnlyDmShell).onlydm-source-hidden { visibility: hidden !important; pointer-events: none !important; }
+      /* Hidden loaders and indicators still animated every frame: a layout per frame for nothing. */
+      body > *:not(#OnlyDmShell).onlydm-source-hidden, body > *:not(#OnlyDmShell).onlydm-source-hidden * { animation-play-state: paused !important; }
       #OnlyDmShell { position: fixed; inset: 0; z-index: 2147483647; display: flex; flex-direction: column; background: ${palette.surface}; color: ${palette.text}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overflow: hidden; }
       #OnlyDmShell > .onlydm-scale { width: calc(100% / {{shellScale}}); height: calc(100% / {{shellScale}}); transform: scale({{shellScale}}); transform-origin: top left; display: flex; flex-direction: column; overflow: hidden; }
       #OnlyDmShell * { box-sizing: border-box; }
@@ -1093,6 +1095,8 @@ public static class WebViewScripts
       #OnlyDmShell .onlydm-thread-list::-webkit-scrollbar-thumb { background: ${palette.muted} !important; border-radius: 5px !important; border: 3px solid transparent !important; background-clip: content-box !important; }
       #OnlyDmShell .onlydm-empty { padding: 42px 18px; text-align: center; color: ${palette.muted}; font-size: 13px; }
       #OnlyDmShell .onlydm-thread-row { width: 100%; min-height: 60px; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 9px; cursor: default; user-select: none; }
+      /* Rows past the first screenful skip layout and paint until scrolled near. */
+      #OnlyDmShell .onlydm-thread-row:nth-child(n+13) { content-visibility: auto; contain-intrinsic-size: auto none auto 60px; }
       #OnlyDmShell .onlydm-thread-row:hover { background: ${palette.surfaceAlt}; }
       #OnlyDmShell .onlydm-thread-row[data-selected="true"] { background: ${palette.surfaceAlt}; }
       #OnlyDmShell .onlydm-thread-row[data-opening="true"] { opacity: .5; }
@@ -1590,6 +1594,11 @@ public static class WebViewScripts
     try {
       if (notificationsOnly) {
         if (!isDirectPage() || isLoginPage()) return;
+        // This page is kept rendering so the list keeps updating, which also drew every
+        // loader and indicator animation each frame for a page nobody sees.
+        const calm = document.createElement('style');
+        calm.textContent = '*, *::before, *::after { animation-play-state: paused !important; }';
+        (document.head || document.documentElement).appendChild(calm);
         attachObserver();
         pollNotifications();
         setInterval(() => { try { pollNotifications(); } catch (_) { } }, 3000);
@@ -2074,7 +2083,8 @@ public static class WebViewScripts
     if (!style) {
       style = document.createElement('style');
       style.id = 'onlydm-account-style';
-      style.textContent = '.onlydm-account-hidden { visibility: hidden !important; pointer-events: none !important; }';
+      style.textContent = '.onlydm-account-hidden { visibility: hidden !important; pointer-events: none !important; }'
+        + ' .onlydm-account-hidden, .onlydm-account-hidden * { animation-play-state: paused !important; }';
       document.head.appendChild(style);
     }
     isolateAccountDialog();
